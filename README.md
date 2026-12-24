@@ -1,0 +1,114 @@
+# ZX297520V3-Actions
+
+面向 **ZTE UZ901 随身 WiFi（ZX297520V3 / Cortex-A7 软浮点 / 8MB SPI NOR / Linux 3.4.110-rt140）** 的定制 rootfs 叠加层、工具链、刷机救砖手册与 GitHub Actions 构建流程。
+
+> 本仓库**不包含任何厂商二进制固件**（busybox、zte_ufi、内核、基带固件等均不在此仓库）。  
+> 仓库内容 = 我们新增/修改的脚本与 C 源码 + 打包脚本 + 刷机文档 + CI 流程。  
+> 打包镜像需要你自备一份从自己设备备份/解包得到的原厂 rootfs。
+
+---
+
+## 这个项目做了什么
+
+在保留原厂全部功能（4G 上网、Web 后台、WiFi 热点、短信、USB RNDIS、ADB 等）的前提下，把原厂 2.1MB 的 Web 后台替换为 31KB 单页后台，省出的空间装上常用工具，并补上原厂缺失的运维能力：
+
+| 能力 | 说明 | 实现 |
+|---|---|---|
+| SSH | dropbear，`admin/12345678`（uid 0），去掉 telnet | 已有，见 `overlay/usr/sbin/wb-boot.sh` 调用链 |
+| 文件管理 / 编辑 | `nnn` 4.9 + `nnn-open`（自动区分文本/二进制）、`nano` 8.2 | rootfs 工具层 |
+| 网络工具 | `mtr`、`pv`、`pfetch`、`cmatrix`、`dash` | rootfs 工具层 |
+| **`uz901` 工具箱** | 状态总览、调频开关、LED 控制、htb 限速、dnsmasq 去广告/自定义上游、zram 交换 | `overlay/usr/bin/uz901` + `src/` 两个小工具 |
+| **zram swap 真正生效** | 原厂 `/etc/rc` 本来就写了 `mkswap /dev/zram0; swapon /dev/zram0`，但自带 busybox 没编 `swapon` applet → 一直没生效；补一个 21KB 的 `/sbin/swapon` 即可 | `src/swapon.c` |
+| **DNS 去广告** | dnsmasq 10.0 的 `conf-dir` 机制 + AdAway 列表（6538 条，145KB，`addn-hosts`） | `overlay/etc/dnsmasq.conf` + `overlay/etc/uz901/hosts.block` |
+| 启动自愈 | 每次开机恢复用户保存的调频/LED/QoS 设置，确保 dnsmasq 读到自定义规则 | `overlay/usr/sbin/wb-uz901.sh` |
+
+---
+
+## 目录结构
+
+```
+.
+├── .github/workflows/build.yml   # CI：交叉编译小工具 + 校验 overlay（可选组装刷机镜像）
+├── docs/
+│   ├── flash-and-rescue.md       # 刷机与救砖方法（BootROM 短接 → openloader → uboot_failsafe → RNDIS 刷写）
+│   ├── kernel-analysis.md        # Step 0：从 imagefs 还原内核、配置推断（无 MODULES / 无 IKCONFIG / 有 zram+swap）
+│   ├── uz901-toolbox.md          # uz901 命令完整用法
+│   └── p2-kernel-evaluation.md   # Step 4：自编内核可行性评估（P2）
+├── overlay/                      # 叠加到原厂 rootfs 的文件（路径与 squashfs 内一致）
+│   ├── etc/dnsmasq.conf
+│   ├── etc/uz901/hosts.block
+│   ├── sbin/swapoff
+│   ├── usr/bin/uz901
+│   └── usr/sbin/{wb-boot.sh,wb-uz901.sh}
+├── src/
+│   ├── swapon.c                  # swapon/swapoff 极简实现（musl 静态，21KB）
+│   └── uz901-http.c              # 极简 HTTP/1.0 GET 客户端，用于读本机 goahead 状态接口（23KB）
+└── scripts/
+    ├── build-tools.sh            # zig cc 交叉编译两个小工具
+    ├── make_image.sh             # 叠加 overlay → mksquashfs(xz+armthumb) → 补零到 3,244,032B
+    ├── gen_pseudo.py             # 生成 mksquashfs 伪文件（权限修正）
+    ├── pad_image.py              # 补零到 rootfs 分区大小
+    ├── mk_hosts_block.py         # AdAway hosts → 紧凑 hosts.block
+    ├── adaway-hosts.txt          # AdAway 默认列表快照（CC-BY 3.0）
+    └── flash_failsafe.py         # 通过 uboot_failsafe 的 RNDIS Web 接口刷写 rootfs
+```
+
+---
+
+## 快速开始
+
+### 1) 本地构建（Linux / macOS / WSL）
+
+```sh
+# 依赖: zig >= 0.13、squashfs-tools (mksquashfs 支持 -comp xz -Xbcj armthumb)、python3
+sh scripts/build-tools.sh build
+
+# 准备基础 rootfs（从你自己设备的 mtd4 备份解包）
+unsquashfs -d base_rootfs vendor_rootfs.bin
+
+# 叠加 overlay 并打包（会打印 verify_app 三文件 SHA256，必须与厂商一致）
+MKSQUASHFS=mksquashfs sh scripts/make_image.sh base_rootfs build out
+# 产物: out/rootfs_new.bin（squashfs）、out/rootfs_flash.bin（补零到 3,244,032 字节，可直接刷 mtd4）
+```
+
+### 2) GitHub Actions
+
+- push / PR 自动运行 **`tools`** 任务：下载 zig、交叉编译 `uz901-http` 与 `swapon`、`sh -n` 检查所有脚本、校验 `hosts.block` 格式与可复现性，产物在 Artifacts（`uz901-tools`）。
+- 若在仓库 **Settings → Variables** 里配置 `BASE_ROOTFS_URL`（指向你自备的基础 rootfs tar.gz 直链），**`image`** 任务会额外组装并校验 `rootfs_flash.bin`，校验三文件哈希并上传 Artifacts（`rootfs-flash-image`）。
+  > 不建议把厂商 rootfs 直接提交到公开仓库；用私有 release/对象存储 + 变量引用更合适。
+
+### 3) 刷机
+
+见 [`docs/flash-and-rescue.md`](docs/flash-and-rescue.md)。要点：
+
+- **只刷 mtd4(rootfs)**，不动 imagefs/userdata/nvrofs/uboot/zloader；
+- 刷机前必须先做整片 8MB 备份；
+- 通过 BootROM 短接（背面 `BOOT` + `1.8V` 焊盘）进入下载模式，用 ramboot 载入 openloader + uboot_failsafe，再经 RNDIS `192.168.72.1` 写入 rootfs；
+- **不要**在运行中的系统里擦写 rootfs（会半砖）；
+- 内核 `verify_app` 会校验 `/bin/busybox`、`/etc/rc`、`/sbin/zte_ufi` 三个文件的 SHA256，任何一个被改，开机约 29 秒后自动复位。
+
+---
+
+## 关键事实（实测）
+
+- 设备：ZTE UZ901 V1.6，ZX297520V3（Cortex-A7 r0p4，`swp half thumb fastmult edsp tls`，**无 VFP/NEON**，单核 UP），RAM 22,116KB，SPI NOR 8MB（ZD25LQ64ATIG）。
+- 分区：`zloader 32K @0x0` / `nvrofs 224K @0x8000` / `uboot 160K @0x40000` / `imagefs 4224K @0x68000` / `rootfs 3168K @0x488000` / `userdata 384K @0x7A0000`。
+- rootfs：squashfs 4.0 + XZ（必须 `-Xbcj armthumb`，flags `0x106e0`），只读；`/etc_rw -> /mnt/userdata/etc_rw`（jffs2 可写，余量很小）；`/tmp` tmpfs。
+- 内核：`3.4.110-rt140 #2 PREEMPT RT`，gcc 4.9.4 (Buildroot 2015.08.1-svn2614)；uImage 头名 `Linux-3.4.110-rt140`，原始 ARM Image 5,788,340 字节（加载地址 `0x20448000`）；**无 CONFIG_MODULES、无 IKCONFIG、无 KALLSYMS**，全部内建（详见 `docs/kernel-analysis.md`）。
+- 内核已内建但原厂没用上的能力：`zram`、`swap` 核心、`sch_htb/sch_cbq/sch_hfsc`、`cls_u32`、`sch_sfq`、cpufreq 6 个 governor、LED 触发器等 → 所以本项目的增强全部是**纯用户态**，零内核风险。
+- 工具链：`zig cc -target arm-linux-musleabi` 可直接产出可用的静态 ARM 软浮点二进制（注意 zig 自带 musl 的 ARM `memccpy` 非标准，nnn 等依赖它的程序需规避）。
+
+---
+
+## 致谢 / 参考
+
+- [zx297520v3-mainline/linux-3.4](https://github.com/zx297520v3-mainline/linux-3.4)：ZTE 提供给 MF920U 的下游 3.4.110-rt140 内核源码（与本机同源，用于驱动/配置比对）
+- [WifiChan/7520v3-u-boot](https://github.com/WifiChan/7520v3-u-boot)：`uboot_failsafe.bin` 来源
+- [rva3/CVE-2026-40003](https://github.com/rva3/CVE-2026-40003) / `zx297520v3-loader`：BootROM secure boot bypass 与两段式 RAM boot 协议
+- [Mio-sha512/uz901-v1.6](https://github.com/Mio-sha512/uz901-v1.6)：UZ901 硬件/恢复文档
+- [AdAway/adaway.github.io](https://github.com/AdAway/adaway.github.io)：去广告 hosts 列表（CC-BY 3.0）
+- 其他生态项目：`tuanziniubi/f32pro-toolkit`、`stefandoesinger/zx297520-kernel`、`Cloud370/zx297520v3-notes` 等
+
+## 免责声明
+
+刷机有风险，操作前务必备份整片 flash。本仓库内容按“现状”提供，不对变砖、数据丢失或设备损坏负责。仅用于你自己拥有的设备。

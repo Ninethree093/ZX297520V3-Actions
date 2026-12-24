@@ -1,0 +1,3 @@
+#!/bin/sh
+# swapoff 包装：调用 /sbin/swapon -u
+exec /sbin/swapon -u "$@"

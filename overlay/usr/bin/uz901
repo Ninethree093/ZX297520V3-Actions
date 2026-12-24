@@ -1,0 +1,396 @@
+#!/bin/sh
+# UZ901 工具箱：调频 / LED / 状态 / QoS 限速 / DNS 去广告 / zram 交换
+# 配置与状态保存在 /etc_rw/uz901（userdata 分区，重启保留）
+
+STATE=/etc_rw/uz901
+DNSDIR=$STATE/dnsmasq.d
+ADBLOCK_SRC=/etc/uz901/hosts.block
+ADBLOCK_CONF=$DNSDIR/10-adblock.conf
+ADBLOCK_OFF=$DNSDIR/.10-adblock.conf.off
+UPSTREAM_CONF=$DNSDIR/20-upstream.conf
+USER_CONF=$DNSDIR/30-user.conf
+DM_CONF=/etc/dnsmasq.conf
+LEDS="wifi_led modem_g_led modem_r_led"
+CPUDIR=/sys/devices/system/cpu/cpu0/cpufreq
+TCT=/sbin/tc_tbf.sh
+[ -x "$TCT" ] || TCT=/etc_rw/sbin/tc_tbf.sh
+
+ensure() { mkdir -p "$STATE" "$DNSDIR" 2>/dev/null; }
+die() { echo "uz901: $*" >&2; exit 1; }
+is_num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; return 0; }
+
+usage() {
+    cat <<'EOF'
+用法: uz901 <命令> [参数]
+
+  status                显示系统状态（CPU/内存/交换/存储/基带/无线/LED/QoS/DNS）
+  info                  单行摘要（登录欢迎用）
+  perf [模式]           调频：powersave | balanced | performance | interactive
+                        | conservative | userspace <312|624> | （无参数=查看）
+  led [status|off|on|set <led> <0|1>]
+                        LED 控制（off=全关，on=恢复默认）
+  qos [status|set <下行kbps> <上行kbps>|clear]
+                        htb 限速（0 表示该方向不限）
+  dns [status|on|off|upstream auto|<ip>...|block <域名>|unblock <域名>|reload]
+                        DNS 去广告 / 自定义上游 / 自定义屏蔽 / 重载
+  swap [status|on|off]  zram 交换分区
+  help                  显示本帮助
+EOF
+}
+
+# ---------------- 调频 ----------------
+perf_show() {
+    gov=$(cat $CPUDIR/scaling_governor 2>/dev/null)
+    cur=$(cat $CPUDIR/scaling_cur_freq 2>/dev/null)
+    [ -n "$cur" ] || cur=0
+    curm=$(expr "$cur" / 1000 2>/dev/null)
+    av=$(cat $CPUDIR/scaling_available_frequencies 2>/dev/null | sed 's/000//g; s/ $//; s/ /\//g')
+    echo "调频: $gov @ ${curm:-?}MHz  可选 ${av}MHz"
+}
+perf_set() {
+    m=$1
+    case "$m" in
+        powersave|performance|ondemand|interactive|conservative) ;;
+        balanced|auto) m=ondemand ;;
+        userspace)
+            k=$2
+            [ "$k" = "312" ] || [ "$k" = "624" ] || die "userspace 需要 312 或 624（MHz）"
+            echo userspace > $CPUDIR/scaling_governor || die "写入调频失败"
+            echo "${k}000" > $CPUDIR/scaling_setspeed || die "写入频率失败"
+            ensure
+            echo "userspace $k" > $STATE/perf.conf
+            perf_show
+            return ;;
+        *) die "未知调频模式: $m（powersave/balanced/performance/interactive/conservative/userspace）" ;;
+    esac
+    echo "$m" > $CPUDIR/scaling_governor || die "写入调频失败"
+    ensure
+    echo "$m" > $STATE/perf.conf
+    perf_show
+}
+
+# ---------------- LED ----------------
+led_show() {
+    for l in $LEDS; do
+        t=$(cat /sys/class/leds/$l/trigger 2>/dev/null | sed 's/.*\[\([^]]*\)\].*/\1/')
+        b=$(cat /sys/class/leds/$l/brightness 2>/dev/null)
+        echo "LED $l: 触发=$t 亮度=$b"
+    done
+}
+led_off() {
+    for l in $LEDS; do
+        echo none > /sys/class/leds/$l/trigger 2>/dev/null
+        echo 0 > /sys/class/leds/$l/brightness 2>/dev/null
+    done
+    ensure
+    echo off > $STATE/led.conf
+    echo "LED 已全部关闭"
+}
+led_on() {
+    echo none > /sys/class/leds/wifi_led/trigger 2>/dev/null
+    echo 1 > /sys/class/leds/wifi_led/brightness 2>/dev/null
+    echo none > /sys/class/leds/modem_g_led/trigger 2>/dev/null
+    echo 0 > /sys/class/leds/modem_g_led/brightness 2>/dev/null
+    echo none > /sys/class/leds/modem_r_led/brightness 2>/dev/null
+    echo timer > /sys/class/leds/modem_r_led/trigger 2>/dev/null
+    ensure
+    echo on > $STATE/led.conf
+    echo "LED 已恢复默认"
+}
+led_set() {
+    l=$1
+    v=$2
+    case " $LEDS " in *" $l "*) ;; *) die "未知 LED: $l（可选: $LEDS）" ;; esac
+    is_num "$v" || die "亮度需为数字"
+    echo none > /sys/class/leds/$l/trigger 2>/dev/null
+    echo "$v" > /sys/class/leds/$l/brightness || die "写入失败"
+    echo "LED $l 亮度=$v"
+}
+
+# ---------------- QoS ----------------
+qos_show() {
+    en=$(nv get tc_enable 2>/dev/null | tr -d ' \r\n')
+    dn=$(nv get tc_downlink 2>/dev/null | tr -d ' \r\n')
+    up=$(nv get tc_uplink 2>/dev/null | tr -d ' \r\n')
+    echo "QoS: 开关=${en:-?} 下行=${dn:-空} 上行=${up:-空}（nv 单位为 bytes/s）"
+    q=$(tc qdisc show dev br0 2>/dev/null | head -1)
+    echo "br0 qdisc: ${q:-无}"
+    tc class show dev br0 2>/dev/null
+}
+qos_set() {
+    d=$1
+    u=$2
+    is_num "$d" || die "下行速率需为数字(kbps)"
+    is_num "$u" || die "上行速率需为数字(kbps)"
+    if [ "$d" -eq 0 ] && [ "$u" -eq 0 ]; then
+        qos_clear
+        return
+    fi
+    ensure
+    loc=$(nv get tc_local 2>/dev/null | tr -d ' \r\n')
+    [ -n "$loc" ] || nv set tc_local=1310720
+    nv set tc_enable=1
+    if [ "$d" -gt 0 ]; then nv set tc_downlink=$(expr "$d" \* 1024); else nv set tc_downlink=; fi
+    if [ "$u" -gt 0 ]; then nv set tc_uplink=$(expr "$u" \* 1024); else nv set tc_uplink=; fi
+    $TCT up >/dev/null 2>&1
+    echo "$d $u" > $STATE/qos.conf
+    echo "QoS 已应用: 下行 ${d}kbps / 上行 ${u}kbps（0=该方向不限）"
+    out4=$(nv get default_wan_rel 2>/dev/null | tr -d ' \r\n')
+    [ -z "$out4" ] && [ "$u" -gt 0 ] && echo "提示: 当前 WAN 未连接，上行限速将在拨号成功后由系统自动生效"
+    qos_show
+}
+qos_clear() {
+    nv set tc_enable=1
+    $TCT down >/dev/null 2>&1
+    nv set tc_enable=0
+    nv set tc_downlink=
+    nv set tc_uplink=
+    rm -f $STATE/qos.conf
+    echo "QoS 已清除"
+}
+
+# ---------------- DNS ----------------
+dns_pid() { ps | awk '$4 ~ "(^|/)dnsmasq$" {print $1; exit}'; }
+dns_restart() {
+    pid=$(dns_pid)
+    cmd=""
+    if [ -n "$pid" ] && [ -r /proc/$pid/cmdline ]; then
+        cmd=$(tr '\0' ' ' < /proc/$pid/cmdline)
+    fi
+    [ -n "$cmd" ] || cmd="/bin/dnsmasq -i br0 -r /etc_rw/resolv.conf"
+    killall dnsmasq 2>/dev/null
+    sleep 1
+    $cmd >/dev/null 2>&1
+    sleep 1
+    if [ -z "$(dns_pid)" ]; then
+        /bin/dnsmasq -i br0 -r /etc_rw/resolv.conf >/dev/null 2>&1
+        sleep 1
+    fi
+    [ -n "$(dns_pid)" ] || die "dnsmasq 重启失败（检查 $DM_CONF 与 $DNSDIR）"
+}
+dns_show() {
+    if [ -f "$ADBLOCK_CONF" ]; then ab="开"; else ab="关"; fi
+    n=$(awk '!/^#/ && NF>1 {c+=NF-1} END{print c+0}' "$ADBLOCK_SRC" 2>/dev/null)
+    [ -n "$n" ] || n=0
+    r=$(grep -c '^address=' "$USER_CONF" 2>/dev/null)
+    [ -n "$r" ] || r=0
+    u=$(grep -c '^server=' "$UPSTREAM_CONF" 2>/dev/null)
+    [ -n "$u" ] || u=0
+    echo "DNS 去广告: $ab（内置 $n 条，自定义屏蔽 $r 条）"
+    if [ "$u" -gt 0 ]; then
+        echo "上游 DNS: 自定义 $(grep '^server=' "$UPSTREAM_CONF" | cut -d= -f2 | tr '\n' ' ')"
+    else
+        echo "上游 DNS: 自动（跟随 /etc_rw/resolv.conf）"
+    fi
+    if [ -n "$(dns_pid)" ]; then echo "dnsmasq: 运行中 (pid $(dns_pid))"; else echo "dnsmasq: 未运行"; fi
+    if [ -f "$USER_CONF" ]; then
+        echo "自定义屏蔽规则:"
+        grep '^address=' "$USER_CONF" | sed 's/^/  /'
+    fi
+}
+dns_on() {
+    ensure
+    printf 'addn-hosts=%s\n' "$ADBLOCK_SRC" > "$ADBLOCK_CONF"
+    rm -f "$ADBLOCK_OFF"
+    dns_restart
+    echo "去广告已开启并重载 dnsmasq"
+}
+dns_off() {
+    ensure
+    mv -f "$ADBLOCK_CONF" "$ADBLOCK_OFF" 2>/dev/null
+    dns_restart
+    echo "去广告已关闭并重载 dnsmasq"
+}
+dns_upstream() {
+    ensure
+    if [ $# -eq 0 ] || [ "$1" = "auto" ]; then
+        rm -f "$UPSTREAM_CONF"
+        dns_restart
+        echo "上游 DNS 恢复自动（跟随 /etc_rw/resolv.conf）"
+        return
+    fi
+    for ip in "$@"; do
+        echo "$ip" | grep -Eq '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' || die "无效 IPv4: $ip"
+    done
+    printf 'no-resolv\n' > "$UPSTREAM_CONF"
+    for ip in "$@"; do printf 'server=%s\n' "$ip" >> "$UPSTREAM_CONF"; done
+    dns_restart
+    echo "上游 DNS 已设为: $*"
+}
+dns_block() {
+    d=$1
+    [ -n "$d" ] || die "用法: uz901 dns block <域名>"
+    echo "$d" | grep -Eq '^[A-Za-z0-9_.-]+$' || die "无效域名: $d"
+    ensure
+    grep -q "^address=/$d/0.0.0.0\$" "$USER_CONF" 2>/dev/null || echo "address=/$d/0.0.0.0" >> "$USER_CONF"
+    dns_restart
+    echo "已屏蔽: $d"
+}
+dns_unblock() {
+    d=$1
+    [ -n "$d" ] || die "用法: uz901 dns unblock <域名>"
+    [ -f "$USER_CONF" ] || { echo "没有自定义屏蔽规则"; return; }
+    grep -v "^address=/$d/0.0.0.0\$" "$USER_CONF" > "$USER_CONF.tmp" 2>/dev/null
+    mv -f "$USER_CONF.tmp" "$USER_CONF"
+    dns_restart
+    echo "已取消屏蔽: $d"
+}
+
+# ---------------- swap ----------------
+swap_show() {
+    if grep -q '^/dev/zram0' /proc/swaps 2>/dev/null; then
+        awk '/^\/dev\/zram0/{printf "交换 zram0: 已启用 总计 %dK 已用 %dK\n", $3, $4}' /proc/swaps
+    else
+        echo "交换 zram0: 未启用"
+    fi
+}
+swap_on() {
+    grep -q '^/dev/zram0' /proc/swaps 2>/dev/null && { swap_show; return; }
+    sz=$(cat /sys/block/zram0/disksize 2>/dev/null)
+    if [ -z "$sz" ] || [ "$sz" = "0" ]; then
+        echo 12582912 > /sys/block/zram0/disksize
+    fi
+    mkswap /dev/zram0 >/dev/null 2>&1
+    swapon /dev/zram0 || die "swapon 失败"
+    swap_show
+}
+swap_off() {
+    swapoff /dev/zram0 2>/dev/null
+    swap_show
+}
+
+# ---------------- 状态 ----------------
+jget() {
+    echo "$1" | tr ',' '\n' | sed 's/[{}"]//g' | awk -F: -v k="$2" '$1==k{sub(/^[^:]*:/,""); print; exit}'
+}
+cmd_status() {
+    set -- $(cat /proc/uptime 2>/dev/null)
+    ut=$(awk -v s="${1:-0}" 'BEGIN{d=int(s/86400); s-=d*86400; h=int(s/3600); s-=h*3600; m=int(s/60); s-=m*60; printf "%d天%02d:%02d:%02d", d, h, m, int(s)}')
+    set -- $(cat /proc/loadavg 2>/dev/null)
+    echo "==== UZ901 状态 ===="
+    echo "运行时间 $ut   负载 ${1:-?} ${2:-?} ${3:-?}"
+    awk '/^MemTotal:/{t=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{printf "内存 总 %.1fM 已用 %.1fM 空闲 %.1fM 缓存 %.1fM\n", t/1024, (t-f-b-c)/1024, f/1024, (b+c)/1024}' /proc/meminfo
+    if grep -q '^/dev/zram0' /proc/swaps 2>/dev/null; then
+        awk '/^\/dev\/zram0/{printf "交换 zram0 总 %dK 已用 %dK\n", $3, $4}' /proc/swaps
+    else
+        echo "交换 未启用"
+    fi
+    gov=$(cat $CPUDIR/scaling_governor 2>/dev/null)
+    cur=$(cat $CPUDIR/scaling_cur_freq 2>/dev/null)
+    [ -n "$cur" ] || cur=0
+    curm=$(expr "$cur" / 1000 2>/dev/null)
+    echo "CPU  $gov @ ${curm:-?}MHz"
+    df -k / /mnt/userdata 2>/dev/null | awk 'NR>1{printf "存储 %s %dK/%dK(%s)  ", $6, $3, $2, $5} END{print ""}'
+    js=$(uz901-http '/reqproc/proc_get?cmd=imei,network_type,sub_network_type,rssi,lte_rsrp,ppp_status,wan_ipaddr,msisdn&multi_data=1' 2>/dev/null)
+    if [ -n "$js" ]; then
+        net=$(jget "$js" network_type)
+        sig=$(jget "$js" lte_rsrp)
+        [ -n "$sig" ] || sig=$(jget "$js" rssi)
+        ppp=$(jget "$js" ppp_status)
+        imei=$(jget "$js" imei)
+        wip=$(jget "$js" wan_ipaddr)
+        case "$ppp" in
+            ppp_connected) ppp="已连接" ;;
+            ppp_disconnected) ppp="未连接" ;;
+            ppp_connecting) ppp="连接中" ;;
+            ppp_disconnecting) ppp="断开中" ;;
+        esac
+        echo "基带 网络 ${net:-未知}  信号 ${sig:-无}  数据 ${ppp:-未知}  IP ${wip:-无}  IMEI ${imei:-无}"
+    fi
+    wst=$(cat /sys/class/net/wlan0/operstate 2>/dev/null)
+    ssid=$(grep '^ssid=' /etc_rw/wifi/hostapd.conf 2>/dev/null | head -1 | cut -d= -f2-)
+    nsta=$(awk 'NR>1 && $3=="0x2" && $6=="br0" && $1!="192.168.100.1"{n++} END{print n+0}' /proc/net/arp 2>/dev/null)
+    echo "无线 wlan0 ${wst:-未知}  SSID ${ssid:-无}  在线客户端 ${nsta:-0}"
+    lan=$(ifconfig br0 2>/dev/null | awk '/inet addr:/{sub(/^.*addr:/,""); sub(/ .*/,""); print; exit}')
+    echo "局域网 br0 ${lan:-无}"
+    wans=""
+    for w in wan1 wan2 wan3 wan4 wan5 wan6 wan7 wan8 wlan0-vxd; do
+        ip=$(ifconfig $w 2>/dev/null | awk '/inet addr:/{sub(/^.*addr:/,""); sub(/ .*/,""); print; exit}')
+        [ -n "$ip" ] && wans="$wans $w=$ip"
+    done
+    echo "广域网 ${wans:-无}"
+    leds=""
+    for l in $LEDS; do
+        t=$(cat /sys/class/leds/$l/trigger 2>/dev/null | sed 's/.*\[\([^]]*\)\].*/\1/')
+        b=$(cat /sys/class/leds/$l/brightness 2>/dev/null)
+        leds="$leds $l=$t/$b"
+    done
+    echo "LED $leds"
+    en=$(nv get tc_enable 2>/dev/null | tr -d ' \r\n')
+    dn=$(nv get tc_downlink 2>/dev/null | tr -d ' \r\n')
+    up=$(nv get tc_uplink 2>/dev/null | tr -d ' \r\n')
+    if [ "$en" = "1" ] && { [ -n "$dn" ] || [ -n "$up" ]; }; then
+        if [ -n "$dn" ]; then dn="$(expr "$dn" / 1024 2>/dev/null)kbps"; else dn="不限"; fi
+        if [ -n "$up" ]; then up="$(expr "$up" / 1024 2>/dev/null)kbps"; else up="不限"; fi
+        echo "QoS 开 下行 $dn 上行 $up"
+    else
+        echo "QoS 关"
+    fi
+    if [ -f "$ADBLOCK_CONF" ]; then ab="开"; else ab="关"; fi
+    n=$(awk '!/^#/ && NF>1 {c+=NF-1} END{print c+0}' "$ADBLOCK_SRC" 2>/dev/null)
+    [ -n "$n" ] || n=0
+    r=$(grep -c '^address=' "$USER_CONF" 2>/dev/null)
+    [ -n "$r" ] || r=0
+    u=$(grep -c '^server=' "$UPSTREAM_CONF" 2>/dev/null)
+    [ -n "$u" ] || u=0
+    if [ "$u" -gt 0 ]; then
+        ups="自定义($(grep '^server=' "$UPSTREAM_CONF" | cut -d= -f2 | tr '\n' ' '))"
+    else
+        ups="自动"
+    fi
+    echo "DNS 去广告 $ab(内置$n/自定义$r) 上游 $ups"
+}
+cmd_info() {
+    mem=$(awk '/^MemTotal:/{t=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{printf "%.1fM/%.1fM", (t-f-b-c)/1024, t/1024}' /proc/meminfo)
+    gov=$(cat $CPUDIR/scaling_governor 2>/dev/null)
+    cur=$(cat $CPUDIR/scaling_cur_freq 2>/dev/null)
+    [ -n "$cur" ] || cur=0
+    curm=$(expr "$cur" / 1000 2>/dev/null)
+    sw=$(swap_show)
+    echo "UZ901  内存已用 $mem  CPU $gov@${curm:-?}MHz  $sw"
+}
+
+# ---------------- 入口 ----------------
+cmd=${1:-help}
+[ $# -gt 0 ] && shift
+case "$cmd" in
+    status|st) cmd_status ;;
+    info) cmd_info ;;
+    perf)
+        if [ $# -eq 0 ]; then perf_show; else perf_set "$@"; fi ;;
+    led)
+        case "${1:-status}" in
+            status) led_show ;;
+            off) led_off ;;
+            on|default) led_on ;;
+            set) shift; led_set "$@" ;;
+            *) die "用法: uz901 led [status|off|on|set <led> <0|1>]" ;;
+        esac ;;
+    qos)
+        case "${1:-status}" in
+            status) qos_show ;;
+            set) shift; qos_set "$@" ;;
+            clear|off) qos_clear ;;
+            *) die "用法: uz901 qos [status|set <下行kbps> <上行kbps>|clear]" ;;
+        esac ;;
+    dns)
+        case "${1:-status}" in
+            status) dns_show ;;
+            on) dns_on ;;
+            off) dns_off ;;
+            upstream) shift; dns_upstream "$@" ;;
+            block) shift; dns_block "$@" ;;
+            unblock) shift; dns_unblock "$@" ;;
+            reload) dns_restart; echo "dnsmasq 已重载" ;;
+            *) die "用法: uz901 dns [status|on|off|upstream auto|<ip>...|block <域名>|unblock <域名>|reload]" ;;
+        esac ;;
+    swap)
+        case "${1:-status}" in
+            status) swap_show ;;
+            on) swap_on ;;
+            off) swap_off ;;
+            *) die "用法: uz901 swap [status|on|off]" ;;
+        esac ;;
+    help|-h|--help) usage ;;
+    *) usage; exit 1 ;;
+esac

@@ -1,0 +1,87 @@
+# Step 4：P2 自编内核可行性评估
+
+> 结论：**技术上可行但成本和风险都高，目前没有必须自编内核才能实现的需求，建议暂不做。**
+> 如果将来确实需要（如内核级透明代理、fuse、ext4、可加载模块），按本文的最小验证路线推进。
+
+---
+
+## 1. 先问：真的需要自编内核吗？
+
+Step 0 已确认本机内核（3.4.110-rt140）是**全内建、无 MODULES** 的。对照最初想通过新内核获得的能力：
+
+| 需求 | 内核需要什么 | 用户态能否替代 | 本机现状 / 判断 |
+|---|---|---|---|
+| 外置存储 ext4/vfat | `EXT4_FS`、`VFAT_FS` | 不能 | **无 SD 卡槽（mmc1 无卡）、无 USB Host**，没有可挂的存储设备 → 无需求 |
+| FUSE | `FUSE_FS` | 不能 | 没有用户态文件系统要挂（无外置存储） |
+| VPN（WireGuard/OpenVPN） | `/dev/tun` 已有；wireguard 需内核模块，openvpn 需 openssl | TUN 已在，但 openvpn 静态约 2–3MB、wireguard-go 约 5–8MB | rootfs 余量 ~430KB、RAM 22MB → 放不下；且随身 WiFi 场景需求低 |
+| 透明代理（TPROXY） | `xt_TPROXY`、`xt_socket`、`nf_tproxy` | 不能（但可做普通 REDIRECT，已有） | 代理程序本身也放不下（见上） |
+| 可加载模块 | `CONFIG_MODULES` | — | 所有驱动已内建，没有要动态加载的东西 |
+| `/proc/config.gz`、kallsyms | `IKCONFIG`、`KALLSYMS` | — | 仅调试便利，不值得为它换内核 |
+| 更多 netfilter match（statistic/time/owner 等） | `NETFILTER_XT_MATCH_*` | 部分可用现有 `state/limit/mac/mark/iprange/tos/dscp` 组合 | 现有规则够用（去广告已由 dnsmasq 解决） |
+| USB gadget 新模式（f_hid/f_fs） | gadget 驱动 | 现有 `g_android` 已支持 adb/mass_storage/mbim/diag/rndis/acm | 够用 |
+| 文件系统级提速/裁剪 | — | — | 无收益 |
+
+→ 结论：**当前所有已落地功能（调频、LED、状态 CLI、htb 限速、DNS 去广告、zram swap）都在用户态完成，零内核风险。**
+
+---
+
+## 2. 如果要做：约束与障碍
+
+### 2.1 存储约束（最硬）
+
+- `imagefs`（mtd3）4,224KB，已用 4,160KB，**余量仅 64KB**（jffs2，`df` 实测 98%）。
+- 其中内核部分为 23 个 `cpuap_*.lzma` 分块，合计 **2,991,239 字节**；其余是基带固件 `cpuphy_*.lzma`、`evb_cpurpm.img`、nvr 表等。
+- 现有内核：原始 ARM Image 5,788,340B → 每 262,144B 为一块独立 LZMA_ALONE 压缩（字典 8MB，lc3/lp0/pb2，文件头 `5d 00 00 08 00 …`），压缩比约 0.517。
+- 因此新内核（含 uImage 头 + 384B 填充）**LZMA 后总大小必须 ≤ 2,991,239 + ~65,000 ≈ 3.05MB**。
+- 新内核一旦开启 MODULES/EXT4/FUSE/更多 xt 等，未压缩体积通常 +1~2MB（→ 压缩后 +0.5~1MB），**会超出余量**，必须同步裁剪（去掉未用驱动、调试、aic8800 的多余芯片支持、NAND 等）。
+
+### 2.2 配置（.config）缺失
+
+- 本机内核无 `IKCONFIG`、无 `KALLSYMS`，配置无法从镜像恢复（见 `kernel-analysis.md`）。
+- 公开源码树 `zx297520v3-mainline/linux-3.4` **没有 297520v3 / 8M NOR 的 defconfig**，最接近的 `zx297510ufi_defconfig` 与本机实测差异很大（MODULES/IKCONFIG/KALLSYMS/IPTABLES/MAC80211/PPP 全不同，还多了 LCD/音频）。
+- 只能以实测证据（`/sys/module`、`/proc/filesystems`、`/proc/iomem`、`/sys/class/*`、iptables 列表、驱动源码里的 `pr_fmt` 路径）重建配置，并逐项验证外设（WiFi AIC8800、基带 RPM/AT、USB gadget、cpufreq/cpuidle、PMIC、SPI NOR、LED/按键）。工作量以“天”计，且容易出现“能开机但 WiFi/4G 不通”这类隐性回归。
+
+### 2.3 工具链
+
+- 原内核由 **gcc 4.9.4 (Buildroot 2015.08.1-svn2614)** 编译；3.4 + PREEMPT_RT 补丁对现代 gcc/clang 不友好（`-Werror`、内联汇编、`asm` 约束、老的 `time_t` 假设等）。
+- 现实做法：用 Buildroot 2015.08.1（或 Bootlin 归档的同代 gcc 4.9 ARM 软浮点 uclibc 工具链）搭一个交叉工具链；zig/clang 不适合 3.4 内核。
+- 源码树里 `arch/arm/mach-zx297520v3/` 有 `MIN_VERSION`（16M NOR）与 `MIN_8M_VERSION`（8M NOR）选项，需要确认 UFI 8M 板型的板级配置与设备树/板文件。
+
+### 2.4 打包与刷写
+
+- 内核格式已完全摸清：
+  - 384 字节 0x00 填充 + 64 字节 uImage 头（`load=ep=0x20448000`、`type=2`、`comp=0`、`name=Linux-3.4.110-rt140`、hcrc/dcrc 需重算）+ 原始 ARM Image；
+  - 再按 262,144B 切片，每片单独 LZMA_ALONE（dict 8MB）压缩为 `cpuap_00.lzma …`，最后一片可为任意长度。
+  - 可用 `mkimage -A arm -O linux -T kernel -C none -a 0x20448000 -e 0x20448000 -n Linux-3.4.110-rt140 -d Image uImage` 生成头，再脚本切片压缩。
+- 写入 mtd3(imagefs) 的两种方式：
+  1. 运行中 `mount -o remount,rw` 后替换 `/mnt/imagefs/cpuap_*.lzma`（jffs2 写 NOR，掉电有损坏风险；但 imagefs 有 4.2MB 备份可恢复）；
+  2. 重新生成整块 imagefs jffs2 镜像经 failsafe 写入 mtd3（需要确认 uboot_failsafe 是否支持 mtd3 写入接口——现有 `flash_failsafe.py` 只封装了 mtd4；failsafe Web 可能有其他分区接口，未验证）。
+- U-Boot 对内核的校验：uImage 自带 CRC32（bootm 会校验，重算即可）；是否还有额外校验（镜像名/大小/安全启动）**未知**，需实测。
+- 回滚：整片 8MB 备份 + imagefs 单独备份；最坏用编程器写回。
+
+### 2.5 风险
+
+- 半砖风险：写 imagefs 时掉电/出错 → 无法启动，需要 failsafe 或编程器恢复（有备份则可恢复）。
+- 时间成本：重建配置 + 调试外设 + 多轮刷写验证，远高于收益。
+- 维护成本：厂商内核树是 2015 年的，后续无更新。
+
+---
+
+## 3. 若启动 P2 的最小验证路线（按顺序）
+
+1. **备份**：整片 8MB（已有）+ 单独备份 mtd3(imagefs) 4,224KB 原始内容 + 当前 `cpuap_*.lzma` 分块。
+2. **搭工具链**：Buildroot 2015.08.1 生成 `arm-buildroot-linux-uclibcgnueabi`（软浮点）gcc 4.9.x，或同代 Bootlin 工具链。
+3. **重建配置**：以 `zx297510ufi_defconfig` 为底，按 `kernel-analysis.md` 2.3 的实测清单逐项打开/关闭；先只求“同配置复现”：
+   - 编译出 Image，对比体积（应接近 5,788,340B）；
+   - 打包成 uImage + LZMA 分块，确认总大小 ≤ 2.99MB。
+4. **只读验证**：确认新内核的 uImage CRC 正确、能通过现有 `openloader/uboot_failsafe` 加载（failsafe 本身是 U-Boot，可先验证 `bootm` 能否引导 RAM 中的测试内核，不动 flash）。
+5. **小步替换**：在确认第 4 步可行后，才考虑改 imagefs（先备份、一次只改内核、保留原分块可回滚）。
+6. **逐项回归**：开机、WiFi（hostapd nl80211 ax）、4G（PPP/AT）、USB RNDIS/ADB、Web 后台、SSH、`uz901 status`、`/proc/swaps`。
+
+---
+
+## 4. 建议
+
+- **短期**：不启动 P2。现有 P0 功能已覆盖主要需求，全部用户态实现、可随时回滚。
+- **观察**：关注 `zx297520v3-mainline` 是否放出 297520v3/8M 的 defconfig 或 UZ901 的板级文件；若出现，P2 的门槛会大幅下降。
+- **触发条件**：只有在明确需要“内核级透明代理/可加载模块/新的文件系统”且愿意承担半砖恢复成本时，再按第 3 节推进。
