@@ -94,10 +94,12 @@ echo "== source tree: $SRC"
 # 3. apply the missing headers / stubs / Kconfig entries
 # ---------------------------------------------------------------------------
 echo "== applying headers and stubs"
-cp "$HERE"/include/*.h "$SRC/include/"
-cp "$HERE"/include/mach/*.h "$SRC/arch/arm/mach-zx297520v3/include/mach/"
+# the upstream tree carries a dangling symlink for ram_base_config_7520v3.h
+rm -f "$SRC/arch/arm/mach-zx297520v3/include/mach/ram_base_config_7520v3.h"
+cp --remove-destination "$HERE"/include/*.h "$SRC/include/"
+cp --remove-destination "$HERE"/include/mach/*.h "$SRC/arch/arm/mach-zx297520v3/include/mach/"
 mkdir -p "$SRC/include/linux/irqchip"
-cp "$HERE"/include/linux/irqchip/arm-gic.h "$SRC/include/linux/irqchip/arm-gic.h"
+cp --remove-destination "$HERE"/include/linux/irqchip/arm-gic.h "$SRC/include/linux/irqchip/arm-gic.h"
 
 cp "$HERE/cpko_stub.c" "$SRC/drivers/misc/cpko_stub.c"
 grep -q 'cpko_stub.o' "$SRC/drivers/misc/Makefile" || \
