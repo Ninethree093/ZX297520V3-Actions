@@ -131,6 +131,24 @@ config KEYBOARD_ZX234290_UFI
 EOF
 fi
 
+# vendor code that still uses the ZX297510 (v2) names under ARCH_ZX297520V3
+# 1) zx234290-core.c keys use the v2 AO_GPIO_12/13/14 names; on v3 the same
+#    pins are ZX29_GPIO_12/13/14 (mach/gpio.h: GPIO_UFI_RESETKEY=13,
+#    GPIO_POWER_ON_INT=14, WIFI=12).
+if ! grep -q '^#define AO_GPIO_13' "$SRC/arch/arm/mach-zx297520v3/include/mach/gpio-names.h"; then
+  cat >> "$SRC/arch/arm/mach-zx297520v3/include/mach/gpio-names.h" <<'EOF'
+
+/* v2 AO_GPIO aliases for drivers/mfd/zx234290-core.c (UFI keys) */
+#define AO_GPIO_12 ZX29_GPIO_12
+#define AO_GPIO_13 ZX29_GPIO_13
+#define AO_GPIO_14 ZX29_GPIO_14
+EOF
+fi
+# 2) net_other.c defines skb_num_limit as unsigned long while net_other.h and
+#    net_ext_modul.c's module_param() declare it int
+sed -i 's/^unsigned long skb_num_limit = 6000;/int skb_num_limit = 6000;/' \
+  "$SRC/net/core/SI/net_other.c"
+
 # ---------------------------------------------------------------------------
 # 4. configuration
 # ---------------------------------------------------------------------------
