@@ -26,7 +26,8 @@ cp -a "$ROOT/overlay/." "$WORK/"
 # 2) 编译产物
 cp "$TOOLS/uz901-http" "$WORK/usr/bin/uz901-http"
 cp "$TOOLS/swapon" "$WORK/sbin/swapon"
-chmod 755 "$WORK/usr/bin/uz901-http" "$WORK/sbin/swapon" "$WORK/usr/bin/uz901" \
+cp "$TOOLS/uz901d" "$WORK/usr/bin/uz901d"
+chmod 755 "$WORK/usr/bin/uz901-http" "$WORK/usr/bin/uz901d" "$WORK/sbin/swapon" "$WORK/usr/bin/uz901" \
           "$WORK/usr/sbin/wb-boot.sh" "$WORK/usr/sbin/wb-uz901.sh" "$WORK/sbin/swapoff"
 # 3) profile 追加别名（幂等）
 if ! grep -q "uz901" "$WORK/etc/profile" 2>/dev/null; then

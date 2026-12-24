@@ -13,6 +13,10 @@ prep() {
     if [ ! -f "$ADBLOCK_CONF" ] && [ ! -f "$ADBLOCK_OFF" ]; then
         printf 'addn-hosts=%s\n' "$ADBLOCK_SRC" > "$ADBLOCK_CONF"
     fi
+    # Web 工具页接口口令（md5(密码)，默认 12345678；用 uz901 webpass 修改）
+    if [ ! -f "$STATE/api.pw" ]; then
+        printf '12345678' | md5sum | cut -d' ' -f1 > "$STATE/api.pw"
+    fi
 }
 
 boot() {

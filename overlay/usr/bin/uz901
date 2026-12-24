@@ -34,6 +34,8 @@ usage() {
   dns [status|on|off|upstream auto|<ip>...|block <域名>|unblock <域名>|reload]
                         DNS 去广告 / 自定义上游 / 自定义屏蔽 / 重载
   swap [status|on|off]  zram 交换分区
+  webpass <新密码>      设置 Web 工具页接口口令（默认 12345678）
+  state                 输出 JSON 状态（供 Web 工具页使用）
   help                  显示本帮助
 EOF
 }
@@ -350,12 +352,68 @@ cmd_info() {
     echo "UZ901  内存已用 $mem  CPU $gov@${curm:-?}MHz  $sw"
 }
 
+# ---------------- JSON 状态（Web 工具页） ----------------
+json_state() {
+    # perf
+    gov=$(cat $CPUDIR/scaling_governor 2>/dev/null)
+    cur=$(cat $CPUDIR/scaling_cur_freq 2>/dev/null); is_num "$cur" || cur=0
+    curm=$(expr "$cur" / 1000)
+    av=$(awk '{for(i=1;i<=NF;i++) printf "%s%d", (i>1?",":""), $i/1000}' $CPUDIR/scaling_available_frequencies 2>/dev/null)
+    ss=$(cat $CPUDIR/scaling_setspeed 2>/dev/null)
+    # leds
+    leds=""
+    for l in $LEDS; do
+        t=$(cat /sys/class/leds/$l/trigger 2>/dev/null | sed 's/.*\[\([^]]*\)\].*/\1/')
+        b=$(cat /sys/class/leds/$l/brightness 2>/dev/null); is_num "$b" || b=0
+        leds="$leds{\"name\":\"$l\",\"trigger\":\"$t\",\"brightness\":$b},"
+    done
+    leds="${leds%,}"
+    lm=$(cat $STATE/led.conf 2>/dev/null)
+    # qos
+    en=$(nv get tc_enable 2>/dev/null | tr -d ' \r\n')
+    dn=$(nv get tc_downlink 2>/dev/null | tr -d ' \r\n')
+    up=$(nv get tc_uplink 2>/dev/null | tr -d ' \r\n')
+    if [ "$en" = "1" ] && { [ -n "$dn" ] || [ -n "$up" ]; }; then qen=1; else qen=0; fi
+    if is_num "$dn"; then dk=$(expr "$dn" / 1024); else dk=0; fi
+    if is_num "$up"; then uk=$(expr "$up" / 1024); else uk=0; fi
+    htb=0
+    tc qdisc show dev br0 2>/dev/null | grep -q 'htb' && htb=1
+    # dns
+    if [ -f "$ADBLOCK_CONF" ]; then ab=1; else ab=0; fi
+    bn=$(awk '!/^#/ && NF>1 {c+=NF-1} END{print c+0}' "$ADBLOCK_SRC" 2>/dev/null); is_num "$bn" || bn=0
+    blk=$(awk '/^address=/{d=$0; sub(/^address=\//,"",d); sub(/\/0\.0\.0\.0$/,"",d); gsub(/\\/,"\\\\",d); gsub(/"/,"\\\"",d); printf "%s\"%s\"", sep, d; sep=","}' "$USER_CONF" 2>/dev/null)
+    ups=$(awk -F= '/^server=/{v=$2; gsub(/[ \t\r]/,"",v); printf "%s\"%s\"", sep, v; sep=","}' "$UPSTREAM_CONF" 2>/dev/null)
+    if [ -f "$UPSTREAM_CONF" ]; then um=custom; else um=auto; fi
+    pid=$(dns_pid)
+    if [ -n "$pid" ]; then drun=1; else drun=0; pid=0; fi
+    # swap
+    swa=0; swt=0; swu=0
+    if grep -q '^/dev/zram0' /proc/swaps 2>/dev/null; then
+        swa=1
+        set -- $(awk '$1=="/dev/zram0"{print $3, $4}' /proc/swaps)
+        swt=${1:-0}; swu=${2:-0}
+    else
+        ds=$(cat /sys/block/zram0/disksize 2>/dev/null); is_num "$ds" || ds=0
+        swt=$(expr "$ds" / 1024)
+    fi
+    # sys
+    set -- $(cat /proc/uptime 2>/dev/null); upsec=${1%%.*}; is_num "$upsec" || upsec=0
+    set -- $(cat /proc/loadavg 2>/dev/null); l1=${1:-0}; l5=${2:-0}; l15=${3:-0}
+    set -- $(awk '/^MemTotal:/{t=$2} /^MemFree:/{f=$2} /^Buffers:/{b=$2} /^Cached:/{c=$2} END{print t+0, t-f-b-c, f+0, b+c+0}' /proc/meminfo 2>/dev/null)
+    mt=${1:-0}; mu=${2:-0}; mf=${3:-0}; mc=${4:-0}
+    set -- $(df -k / 2>/dev/null | awk 'NR==2{print $3+0, $2+0}'); ru=${1:-0}; rt=${2:-0}
+    set -- $(df -k /mnt/userdata 2>/dev/null | awk 'NR==2{print $3+0, $2+0}'); uu=${1:-0}; udt=${2:-0}
+    printf '{"perf":{"governor":"%s","cur_mhz":%s,"avail":[%s],"set_speed":"%s"},"leds":[%s],"led_mode":"%s","qos":{"enabled":%d,"down_kbps":%d,"up_kbps":%d,"down_bytes":"%s","up_bytes":"%s","htb":%d},"dns":{"adblock":%d,"builtin":%d,"blocked":[%s],"upstream_mode":"%s","upstreams":[%s],"running":%d,"pid":%s},"swap":{"active":%d,"total_kb":%d,"used_kb":%d},"sys":{"uptime":%s,"load1":"%s","load5":"%s","load15":"%s","mem_total":%d,"mem_used":%d,"mem_free":%d,"mem_cache":%d,"root_used":%d,"root_total":%d,"ud_used":%d,"ud_total":%d}}\n' \
+      "$gov" "$curm" "$av" "$ss" "$leds" "$lm" "$qen" "$dk" "$uk" "$dn" "$up" "$htb" "$ab" "$bn" "$blk" "$um" "$ups" "$drun" "$pid" "$swa" "$swt" "$swu" "$upsec" "$l1" "$l5" "$l15" "$mt" "$mu" "$mf" "$mc" "$ru" "$rt" "$uu" "$udt"
+}
+
 # ---------------- 入口 ----------------
 cmd=${1:-help}
 [ $# -gt 0 ] && shift
 case "$cmd" in
     status|st) cmd_status ;;
     info) cmd_info ;;
+    state) json_state ;;
     perf)
         if [ $# -eq 0 ]; then perf_show; else perf_set "$@"; fi ;;
     led)
@@ -391,6 +449,11 @@ case "$cmd" in
             off) swap_off ;;
             *) die "用法: uz901 swap [status|on|off]" ;;
         esac ;;
+    webpass)
+        [ -n "$1" ] || die "用法: uz901 webpass <新密码>"
+        ensure
+        printf '%s' "$1" | md5sum | cut -d' ' -f1 > $STATE/api.pw
+        echo "Web 工具口令已更新" ;;
     help|-h|--help) usage ;;
     *) usage; exit 1 ;;
 esac

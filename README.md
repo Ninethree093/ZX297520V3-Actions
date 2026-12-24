@@ -17,7 +17,8 @@
 | SSH | dropbear，`admin/12345678`（uid 0），去掉 telnet | 已有，见 `overlay/usr/sbin/wb-boot.sh` 调用链 |
 | 文件管理 / 编辑 | `nnn` 4.9 + `nnn-open`（自动区分文本/二进制）、`nano` 8.2 | rootfs 工具层 |
 | 网络工具 | `mtr`、`pv`、`pfetch`、`cmatrix`、`dash` | rootfs 工具层 |
-| **`uz901` 工具箱** | 状态总览、调频开关、LED 控制、htb 限速、dnsmasq 去广告/自定义上游、zram 交换 | `overlay/usr/bin/uz901` + `src/` 两个小工具 |
+| **`uz901` 工具箱** | 状态总览、调频开关、LED 控制、htb 限速、dnsmasq 去广告/自定义上游、zram 交换 | `overlay/usr/bin/uz901` + `src/` 小工具 |
+| **Web 工具页** | 后台新增「工具」标签：调频 / LED / 限速 / DNS 去广告 / 交换空间，状态页新增系统资源卡片；后端 `uz901d`（:8080 JSON API，token 认证） | `overlay/etc_ro/web/index.html` + `src/uz901d.c` |
 | **zram swap 真正生效** | 原厂 `/etc/rc` 本来就写了 `mkswap /dev/zram0; swapon /dev/zram0`，但自带 busybox 没编 `swapon` applet → 一直没生效；补一个 21KB 的 `/sbin/swapon` 即可 | `src/swapon.c` |
 | **DNS 去广告** | dnsmasq 10.0 的 `conf-dir` 机制 + AdAway 列表（6538 条，145KB，`addn-hosts`） | `overlay/etc/dnsmasq.conf` + `overlay/etc/uz901/hosts.block` |
 | 启动自愈 | 每次开机恢复用户保存的调频/LED/QoS 设置，确保 dnsmasq 读到自定义规则 | `overlay/usr/sbin/wb-uz901.sh` |
@@ -37,12 +38,14 @@
 ├── overlay/                      # 叠加到原厂 rootfs 的文件（路径与 squashfs 内一致）
 │   ├── etc/dnsmasq.conf
 │   ├── etc/uz901/hosts.block
+│   ├── etc_ro/web/index.html     # 自建单页后台（含工具页）
 │   ├── sbin/swapoff
 │   ├── usr/bin/uz901
 │   └── usr/sbin/{wb-boot.sh,wb-uz901.sh}
 ├── src/
 │   ├── swapon.c                  # swapon/swapoff 极简实现（musl 静态，21KB）
-│   └── uz901-http.c              # 极简 HTTP/1.0 GET 客户端，用于读本机 goahead 状态接口（23KB）
+│   ├── uz901-http.c              # 极简 HTTP/1.0 GET 客户端，用于读本机 goahead 状态接口（23KB）
+│   └── uz901d.c                  # Web 工具页 JSON API 服务（:8080，67KB）
 └── scripts/
     ├── build-tools.sh            # zig cc 交叉编译两个小工具
     ├── make_image.sh             # 叠加 overlay → mksquashfs(xz+armthumb) → 补零到 3,244,032B
@@ -73,7 +76,7 @@ MKSQUASHFS=mksquashfs sh scripts/make_image.sh base_rootfs build out
 
 ### 2) GitHub Actions
 
-- push / PR 自动运行 **`tools`** 任务：下载 zig、交叉编译 `uz901-http` 与 `swapon`、`sh -n` 检查所有脚本、校验 `hosts.block` 格式与可复现性，产物在 Artifacts（`uz901-tools`）。
+- push / PR 自动运行 **`tools`** 任务：下载 zig、交叉编译 `uz901-http` / `swapon` / `uz901d`、`sh -n` 检查所有脚本、校验 `hosts.block` 格式与可复现性，产物在 Artifacts（`uz901-tools`）。
 - 若在仓库 **Settings → Variables** 里配置 `BASE_ROOTFS_URL`（指向你自备的基础 rootfs tar.gz 直链），**`image`** 任务会额外组装并校验 `rootfs_flash.bin`，校验三文件哈希并上传 Artifacts（`rootfs-flash-image`）。
   > 不建议把厂商 rootfs 直接提交到公开仓库；用私有 release/对象存储 + 变量引用更合适。
 

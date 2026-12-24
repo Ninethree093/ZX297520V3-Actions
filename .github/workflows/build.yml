@@ -32,10 +32,10 @@ jobs:
           echo "$RUNNER_TEMP/zig" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/zig/zig" version
 
-      - name: 编译 uz901-http / swapon（armv7 musl 静态）
+      - name: 编译 uz901-http / swapon / uz901d（armv7 musl 静态）
         run: |
           sh scripts/build-tools.sh build
-          file build/uz901-http build/swapon
+          file build/uz901-http build/swapon build/uz901d
           ls -l build/
 
       - name: 校验脚本语法与 overlay 完整性
@@ -72,6 +72,7 @@ jobs:
           path: |
             build/uz901-http
             build/swapon
+            build/uz901d
 
   image:
     name: 组装可刷写 rootfs 镜像（需要 BASE_ROOTFS_URL 变量）

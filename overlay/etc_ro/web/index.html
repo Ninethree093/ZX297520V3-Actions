@@ -1,0 +1,754 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>UZ901 管理后台</title>
+<style>
+:root{--bg:#f2f4f8;--card:#fff;--fg:#1f2937;--sub:#6b7280;--line:#e5e7eb;--ac:#2563eb;--ac2:#1d4ed8;--ok:#16a34a;--warn:#d97706;--err:#dc2626}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+.hidden{display:none!important}
+button{font:inherit;cursor:pointer;border:0;border-radius:8px;padding:9px 16px;background:var(--ac);color:#fff}
+button:active{opacity:.85}
+button.sec{background:#e5e7eb;color:#1f2937}
+button.dan{background:var(--err)}
+button:disabled{opacity:.5;cursor:not-allowed}
+input,select{font:inherit;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--fg);outline:none}
+input:focus,select:focus{border-color:var(--ac)}
+label{display:block;font-size:13px;color:var(--sub);margin:10px 0 4px}
+.login{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;padding:20px;background:linear-gradient(160deg,#1e3a8a,#2563eb 60%,#38bdf8)}
+.login form{width:100%;max-width:340px;background:#fff;border-radius:16px;padding:28px 24px;box-shadow:0 12px 40px rgba(0,0,0,.25)}
+.login h1{margin:0;font-size:24px;text-align:center}
+.login p{margin:4px 0 20px;text-align:center;color:var(--sub);font-size:13px}
+.login button{width:100%;margin-top:16px;padding:11px}
+.msg{min-height:20px;margin-top:10px;font-size:13px;color:var(--err);text-align:center}
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;justify-content:space-between;padding:10px 14px;background:#1e3a8a;color:#fff}
+.brand{font-weight:700;font-size:16px;letter-spacing:.5px}
+.hd-r{display:flex;align-items:center;gap:8px}
+.chip{display:inline-block;padding:1px 8px;border-radius:999px;background:rgba(255,255,255,.18);font-size:12px;font-weight:400;vertical-align:middle}
+.hd-r button{background:transparent;padding:4px 8px;font-size:13px;color:#cfe0ff}
+nav{display:flex;background:var(--card);border-bottom:1px solid var(--line);position:sticky;top:44px;z-index:4}
+nav button{flex:1;background:none;color:var(--sub);border-radius:0;padding:11px 0;font-size:14px;border-bottom:2px solid transparent}
+nav button.on{color:var(--ac);border-bottom-color:var(--ac);font-weight:600}
+main{max-width:760px;margin:0 auto;padding:12px 12px 40px}
+.card{background:var(--card);border-radius:12px;padding:14px;margin-bottom:12px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+.card h2{margin:0 0 10px;font-size:15px;display:flex;align-items:center;justify-content:space-between}
+.row{display:flex;gap:10px;flex-wrap:wrap}
+.row>*{flex:1;min-width:140px}
+.kv{display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.kv:last-child{border-bottom:0}
+.kv span:first-child{color:var(--sub);flex-shrink:0}
+.kv span:last-child{text-align:right;word-break:break-all}
+.big{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-bottom:12px}
+.big .card{margin:0;text-align:center;padding:14px 8px}
+.big .v{font-size:19px;font-weight:700;margin-top:2px}
+.big .l{font-size:12px;color:var(--sub)}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:5px;vertical-align:middle;background:#9ca3af}
+.dot.ok{background:var(--ok)}.dot.err{background:var(--err)}.dot.warn{background:var(--warn)}
+.sig{display:inline-flex;align-items:flex-end;gap:2px;height:14px;vertical-align:middle}
+.sig i{display:block;width:4px;background:#d1d5db;border-radius:1px}
+.sig i:nth-child(1){height:4px}.sig i:nth-child(2){height:7px}.sig i:nth-child(3){height:10px}.sig i:nth-child(4){height:14px}
+.sig i.on{background:var(--ok)}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 4px;text-align:left;border-bottom:1px solid var(--line);word-break:break-all}
+th{color:var(--sub);font-weight:500}
+.note{font-size:12px;color:var(--sub);margin-top:8px}
+.sms{border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px}
+.sms .top{display:flex;justify-content:space-between;gap:8px;font-size:13px;margin-bottom:4px}
+.sms .num{font-weight:600}
+.sms .time{color:var(--sub);font-size:12px;white-space:nowrap}
+.sms .body{font-size:13px;white-space:pre-wrap;word-break:break-all;max-height:76px;overflow:hidden}
+.sms.open .body{max-height:none}
+.sms.new .num::after{content:"新";display:inline-block;margin-left:6px;padding:0 5px;border-radius:4px;background:var(--err);color:#fff;font-size:11px;font-weight:400;vertical-align:1px}
+.sms .ops{display:flex;justify-content:flex-end;gap:6px;margin-top:6px}
+.sms .ops button{padding:4px 10px;font-size:12px}
+textarea{font:inherit;width:100%;padding:9px 10px;border:1px solid var(--line);border-radius:8px;resize:vertical;min-height:72px;outline:none}
+.toast{position:fixed;left:50%;bottom:28px;transform:translateX(-50%);background:rgba(17,24,39,.92);color:#fff;padding:9px 18px;border-radius:999px;font-size:13px;z-index:50;max-width:86vw;text-align:center}
+.mask{position:fixed;inset:0;background:rgba(15,23,42,.55);display:flex;align-items:center;justify-content:center;z-index:60;color:#fff;font-size:15px}
+.mask div{background:rgba(17,24,39,.92);padding:16px 26px;border-radius:12px;text-align:center}
+.spin{width:26px;height:26px;border:3px solid rgba(255,255,255,.3);border-top-color:#fff;border-radius:50%;margin:0 auto 10px;animation:sp 1s linear infinite}
+@keyframes sp{to{transform:rotate(360deg)}}
+.btn-sm{padding:4px 10px!important;font-size:12px!important}
+.chips{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.chips button{padding:7px 12px;font-size:13px}
+.chips button.on{background:var(--ac);color:#fff}
+.inline{display:flex;gap:8px;align-items:center}
+.inline input{flex:1;min-width:0}
+.inline button{flex-shrink:0}
+.dom{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:6px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.dom:last-child{border-bottom:0}
+.dom button{padding:2px 9px;font-size:12px}
+.bar{height:6px;background:#e5e7eb;border-radius:3px;overflow:hidden;margin-top:5px}
+.bar i{display:block;height:100%;background:var(--ac);border-radius:3px}
+.led-row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px dashed var(--line);font-size:13px}
+.led-row:last-child{border-bottom:0}
+.led-row .ops{display:flex;gap:6px}
+.led-row .ops button{padding:3px 10px;font-size:12px}
+</style>
+</head>
+<body>
+
+<div id="login" class="login hidden">
+  <form id="loginForm">
+    <h1>UZ901</h1>
+    <p>随身 WiFi 管理后台</p>
+    <input id="pw" type="password" placeholder="管理员密码" autocomplete="current-password">
+    <button type="submit" id="loginBtn">登 录</button>
+    <div id="loginMsg" class="msg"></div>
+  </form>
+</div>
+
+<div id="app" class="hidden">
+  <header>
+    <div class="brand">UZ901 <span id="hdNet" class="chip">--</span></div>
+    <div class="hd-r"><span id="hdSig" class="chip">--</span><button id="btnLogout">退出</button></div>
+  </header>
+  <nav id="tabs">
+    <button data-tab="status" class="on">状态</button>
+    <button data-tab="wifi">WiFi</button>
+    <button data-tab="tool">工具</button>
+    <button data-tab="sms">短信</button>
+    <button data-tab="set">设置</button>
+  </nav>
+  <main>
+    <!-- 状态 -->
+    <section id="tab-status">
+      <div class="big">
+        <div class="card"><div class="l">网络状态</div><div class="v" id="sPpp">--</div></div>
+        <div class="card"><div class="l">信号强度</div><div class="v"><span id="sSig" class="sig"><i></i><i></i><i></i><i></i></span> <span id="sRssi" style="font-size:13px;font-weight:400;color:var(--sub)"></span></div></div>
+      </div>
+      <div class="card">
+        <h2>移动网络 <button class="sec" id="btnRefresh" style="padding:4px 10px;font-size:12px">刷新</button></h2>
+        <div class="kv"><span>网络类型</span><span id="sType">--</span></div>
+        <div class="kv"><span>WAN IP</span><span id="sWan">--</span></div>
+        <div class="kv"><span>LAN IP</span><span id="sLan">--</span></div>
+        <div class="acts">
+          <button id="btnConn">连接网络</button>
+          <button class="sec" id="btnDisc">断开网络</button>
+        </div>
+      </div>
+      <div class="card">
+        <h2>已连接设备 <span id="sStaNum" class="chip" style="background:#e5e7eb;color:#374151">0</span></h2>
+        <div id="staList"><div class="note">暂无设备连接</div></div>
+      </div>
+      <div class="card">
+        <h2>设备信息</h2>
+        <div class="kv"><span>WiFi 名称</span><span id="sSsid">--</span></div>
+        <div class="kv"><span>WiFi 状态</span><span id="sWifi">--</span></div>
+        <div class="kv"><span>IMEI</span><span id="sImei">--</span></div>
+        <div class="kv"><span>本机号码</span><span id="sMsisdn">--</span></div>
+        <div class="kv"><span>ICCID</span><span id="sIccid">--</span></div>
+        <div class="kv"><span>SIM 选择</span><span id="sSim">--</span></div>
+        <div class="kv"><span>硬件版本</span><span id="sHw">--</span></div>
+        <div class="kv"><span>固件版本</span><span id="sVer">--</span></div>
+      </div>
+      <div class="card" id="resCard">
+        <h2>系统资源 <button class="sec btn-sm" id="btnResRefresh">刷新</button></h2>
+        <div class="kv"><span>运行时间</span><span id="rUp">--</span></div>
+        <div class="kv"><span>负载</span><span id="rLoad">--</span></div>
+        <div class="kv"><span>内存</span><span id="rMem">--</span></div>
+        <div class="bar"><i id="rMemBar" style="width:0%"></i></div>
+        <div class="kv"><span>交换空间（zram）</span><span id="rSwap">--</span></div>
+        <div class="bar"><i id="rSwapBar" style="width:0%"></i></div>
+        <div class="kv"><span>CPU 调频</span><span id="rCpu">--</span></div>
+        <div class="kv"><span>存储（系统 / 数据）</span><span id="rDisk">--</span></div>
+      </div>
+    </section>
+
+    <!-- WiFi -->
+    <section id="tab-wifi" class="hidden">
+      <div class="card">
+        <h2>WiFi 开关 <label style="display:flex;align-items:center;gap:6px;margin:0;cursor:pointer"><input type="checkbox" id="wOn" style="width:auto"><span id="wOnTxt" style="font-size:13px;color:var(--sub)">已开启</span></label></h2>
+        <div class="note" id="wBandNote"></div>
+      </div>
+      <div class="card">
+        <h2>基本设置</h2>
+        <label for="wSsid">WiFi 名称（SSID）</label>
+        <input id="wSsid" maxlength="32" autocomplete="off">
+        <label for="wAuth">加密方式</label>
+        <select id="wAuth">
+          <option value="WPA2PSK">WPA2-PSK</option>
+          <option value="WPAPSKWPA2PSK">WPA/WPA2-PSK</option>
+          <option value="WPA3Personal">WPA3-Personal</option>
+          <option value="WPA2WPA3">WPA2(AES)/WPA3-Personal</option>
+          <option value="OPEN">不加密（OPEN）</option>
+        </select>
+        <div id="wPwBox">
+          <label for="wPwd">WiFi 密码（8-63 位）</label>
+          <input id="wPwd" type="text" maxlength="63" autocomplete="off">
+        </div>
+        <label for="wMax">最大接入设备数</label>
+        <input id="wMax" type="number" min="1" max="32">
+        <label style="display:flex;align-items:center;gap:6px;margin-top:12px;color:var(--fg)"><input type="checkbox" id="wHide" style="width:auto"> 隐藏 SSID（不广播）</label>
+        <div class="acts"><button id="btnWifiSave">保存 WiFi 设置</button></div>
+        <div class="note">修改后 WiFi 会重启，已连接设备需重新连接。</div>
+      </div>
+    </section>
+
+    <!-- 工具 -->
+    <section id="tab-tool" class="hidden">
+      <div id="toolAuth" class="card hidden">
+        <h2>工具接口验证</h2>
+        <div class="note" id="toolAuthNote">请输入工具页口令以启用本页（默认与 Web 登录密码相同 12345678；如用 uz901 webpass 单独改过请填新口令）。</div>
+        <label for="toolPw">口令</label>
+        <input id="toolPw" type="password" autocomplete="current-password">
+        <div class="acts"><button id="btnToolAuth">验证</button></div>
+      </div>
+      <div id="toolBody" class="hidden">
+        <div class="card">
+          <h2>性能与调频 <button class="sec btn-sm" id="btnToolRefresh">刷新</button></h2>
+          <div class="kv"><span>当前状态</span><span id="tPerf">--</span></div>
+          <div class="chips" id="perfBtns">
+            <button class="sec" data-mode="powersave">省电 312MHz</button>
+            <button class="sec" data-mode="balanced">均衡 ondemand</button>
+            <button class="sec" data-mode="performance">性能 624MHz</button>
+            <button class="sec" data-mode="userspace" data-speed="312">锁定 312MHz</button>
+            <button class="sec" data-mode="userspace" data-speed="624">锁定 624MHz</button>
+          </div>
+          <div class="note">设置会保存，重启后自动恢复；均衡即系统默认的 ondemand。</div>
+        </div>
+        <div class="card">
+          <h2>LED 指示灯</h2>
+          <div id="ledList"></div>
+          <div class="acts"><button class="sec" id="btnLedOff">全部关闭</button><button id="btnLedOn">恢复默认</button></div>
+        </div>
+        <div class="card">
+          <h2>流量限速（QoS）</h2>
+          <div class="kv"><span>当前状态</span><span id="tQos">--</span></div>
+          <div class="row">
+            <div><label for="qDown">下行限速 kbps（0=不限）</label><input id="qDown" type="number" min="0" max="1000000" inputmode="numeric" placeholder="例如 512"></div>
+            <div><label for="qUp">上行限速 kbps（0=不限）</label><input id="qUp" type="number" min="0" max="1000000" inputmode="numeric" placeholder="例如 128"></div>
+          </div>
+          <div class="acts"><button id="btnQosSet">应用限速</button><button class="sec" id="btnQosClear">清除限速</button></div>
+          <div class="note">基于 htb 对局域网下行与 WAN 上行生效；上行在拨号成功后才实际生效。</div>
+        </div>
+        <div class="card">
+          <h2>DNS 去广告</h2>
+          <div class="kv"><span>当前状态</span><span id="tDns">--</span></div>
+          <div class="acts"><button id="btnDnsOn">开启去广告</button><button class="sec" id="btnDnsOff">关闭去广告</button></div>
+          <div class="note">切换开关或修改规则会重启 dnsmasq（约 2 秒）。</div>
+          <label for="dnsBlockIn">自定义屏蔽域名</label>
+          <div class="inline"><input id="dnsBlockIn" placeholder="例如 ads.example.com" autocomplete="off"><button id="btnDnsBlock">屏蔽</button></div>
+          <div id="dnsBlockList" style="margin-top:8px"></div>
+          <label for="dnsUpMode">上游 DNS</label>
+          <select id="dnsUpMode"><option value="auto">自动（跟随运营商）</option><option value="custom">自定义</option></select>
+          <div id="dnsUpBox" class="hidden">
+            <label for="dnsUpIn">上游服务器（IPv4，逗号分隔，最多 4 个）</label>
+            <input id="dnsUpIn" placeholder="223.5.5.5,119.29.29.29" autocomplete="off">
+          </div>
+          <div class="acts"><button id="btnDnsUpSave">保存上游设置</button></div>
+        </div>
+        <div class="card">
+          <h2>交换空间（zram）</h2>
+          <div class="kv"><span>当前状态</span><span id="tSwap">--</span></div>
+          <div class="acts"><button id="btnSwapOn">启用</button><button class="sec" id="btnSwapOff">关闭</button></div>
+          <div class="note">内存压缩交换分区（约 12MB），缓解 22MB 内存压力；开机默认自动启用。</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 短信 -->
+    <section id="tab-sms" class="hidden">
+      <div class="card">
+        <h2>发送短信</h2>
+        <label for="smsNum">接收号码</label>
+        <input id="smsNum" inputmode="tel" autocomplete="off" placeholder="手机号码">
+        <label for="smsTxt">短信内容</label>
+        <textarea id="smsTxt" maxlength="600" placeholder="输入短信内容"></textarea>
+        <div class="acts"><button id="btnSmsSend">发送</button><button class="sec" id="btnSmsClear">清空</button></div>
+        <div class="note">短信依赖 SIM 卡及运营商服务，未插卡或未注册网络时会发送失败。</div>
+      </div>
+      <div class="card">
+        <h2>短信列表 <span><button class="sec" id="btnSmsRefresh" style="padding:4px 10px;font-size:12px">刷新</button> <button class="dan" id="btnSmsDelAll" style="padding:4px 10px;font-size:12px">全部删除</button></span></h2>
+        <div id="smsList"><div class="note">加载中…</div></div>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="tab-set" class="hidden">
+      <div class="card">
+        <h2>修改 Web 登录密码</h2>
+        <label for="pOld">原密码</label>
+        <input id="pOld" type="password" autocomplete="current-password">
+        <label for="pNew">新密码</label>
+        <input id="pNew" type="password" autocomplete="new-password">
+        <label for="pNew2">确认新密码</label>
+        <input id="pNew2" type="password" autocomplete="new-password">
+        <div class="acts"><button id="btnPwSave">修改密码</button></div>
+        <div class="note">此密码仅用于 Web 后台登录；SSH 密码仍为系统 shadow 中的密码，两者独立。</div>
+      </div>
+      <div class="card">
+        <h2>SIM 卡选择</h2>
+        <label for="simSel">当前 SIM</label>
+        <select id="simSel"></select>
+        <div id="simPwBox" class="hidden">
+          <label for="simPw">SIM 切换密码</label>
+          <input id="simPw" type="password" autocomplete="off">
+        </div>
+        <div class="acts"><button id="btnSimSave">保存 SIM 选择</button></div>
+        <div class="note">当前设备出厂默认 ESIM1_only；使用实体 SIM 卡时需切换到对应选项并重启。</div>
+      </div>
+      <div class="card">
+        <h2>设备操作</h2>
+        <div class="acts">
+          <button class="sec" id="btnReboot">重启设备</button>
+          <button class="dan" id="btnFactory">恢复出厂设置</button>
+        </div>
+        <div class="note">恢复出厂设置会清除所有配置（WiFi、Web 密码、短信等）并重启设备。</div>
+      </div>
+      <div class="card">
+        <h2>关于</h2>
+        <div class="kv"><span>型号</span><span>UZ901 (ZX297520V3)</span></div>
+        <div class="kv"><span>固件</span><span id="aVer">--</span></div>
+        <div class="kv"><span>硬件</span><span id="aHw">--</span></div>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+<div id="mask" class="mask hidden"><div><div class="spin"></div><div id="maskTxt">处理中…</div></div></div>
+
+<script>
+(function(){
+'use strict';
+var $=function(s){return document.querySelector(s)};
+var H={}; // cached values
+function b64(s){return btoa(unescape(encodeURIComponent(s)))}
+function ub64(s){try{return decodeURIComponent(escape(atob(s)))}catch(e){return ''}}
+function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]})}
+function toast(t,ms){var el=$('#toast');el.textContent=t;el.classList.remove('hidden');clearTimeout(toast._t);toast._t=setTimeout(function(){el.classList.add('hidden')},ms||2600)}
+function mask(on,txt){var m=$('#mask');if(txt)$('#maskTxt').textContent=txt;m.classList.toggle('hidden',!on)}
+function sleep(ms){return new Promise(function(r){setTimeout(r,ms)})}
+
+function get(p){var q=new URLSearchParams(p);return fetch('/reqproc/proc_get?'+q.toString(),{cache:'no-store'}).then(function(r){return r.json()})}
+function post(o){return fetch('/reqproc/proc_post',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams(o).toString()}).then(function(r){return r.json()})}
+function nv(cmd){return get({cmd:cmd,multi_data:1})}
+
+/* ---------- 工具页 API（uz901d 端口 8080） ---------- */
+var API=location.protocol+'//'+location.hostname+':8080';
+var TOKEN='';try{TOKEN=sessionStorage.getItem('uz901_tok')||''}catch(e){}
+var ST=null;
+function setToken(t){TOKEN=t||'';try{if(TOKEN)sessionStorage.setItem('uz901_tok',TOKEN);else sessionStorage.removeItem('uz901_tok')}catch(e){}}
+function apiPost(path,params){var b=new URLSearchParams(params||{}).toString();return fetch(API+path,{method:'POST',cache:'no-store',headers:{'Content-Type':'application/x-www-form-urlencoded','X-UZ901-Auth':TOKEN},body:b}).then(function(r){return r.json()})}
+function apiGet(path){return fetch(API+path,{cache:'no-store',headers:{'X-UZ901-Auth':TOKEN}}).then(function(r){return r.json()})}
+function apiLogin(pw){return apiPost('/api/login',{password:b64(pw)}).then(function(j){if(j&&j.ok){setToken(j.token);return true}return false}).catch(function(){return false})}
+
+/* ---------- 登录 ---------- */
+function showLogin(msg){mask(false);$('#app').classList.add('hidden');$('#login').classList.remove('hidden');$('#loginMsg').textContent=msg||'';$('#pw').value='';setTimeout(function(){$('#pw').focus()},50);stopStatus()}
+function showApp(){$('#login').classList.add('hidden');$('#app').classList.remove('hidden');loadStatus();setTab('status')}
+$('#loginForm').addEventListener('submit',function(e){
+  e.preventDefault();var pw=$('#pw').value;if(!pw){$('#loginMsg').textContent='请输入密码';return}
+  var b=$('#loginBtn');b.disabled=true;$('#loginMsg').textContent='';
+  post({goformId:'LOGIN',password:b64(pw)}).then(function(j){
+    b.disabled=false;
+    if(j.result==='0'||j.result==='4'){apiLogin(pw).then(function(){showApp()})}
+    else if(j.result==='3'){$('#loginMsg').textContent='密码错误'}
+    else if(j.result==='2'){$('#loginMsg').textContent='已有用户登录，请稍后再试'}
+    else {$('#loginMsg').textContent='登录失败（'+j.result+'）'}
+  }).catch(function(){b.disabled=false;$('#loginMsg').textContent='无法连接设备'});
+});
+
+/* ---------- 标签页 ---------- */
+var cur='status';
+function setTab(t){
+  cur=t;
+  document.querySelectorAll('#tabs button').forEach(function(b){b.classList.toggle('on',b.dataset.tab===t)});
+  ['status','wifi','tool','sms','set'].forEach(function(k){$('#tab-'+k).classList.toggle('hidden',k!==t)});
+  if(t==='status'){loadStatus();startStatus()}
+  else stopStatus();
+  if(t==='wifi')loadWifi();
+  if(t==='tool')loadTool();
+  if(t==='sms')loadSms();
+  if(t==='set')loadSet();
+}
+document.querySelectorAll('#tabs button').forEach(function(b){b.addEventListener('click',function(){setTab(b.dataset.tab)})});
+
+/* ---------- 状态 ---------- */
+var timer=null;
+function startStatus(){stopStatus();timer=setInterval(function(){if(cur==='status'&&!document.hidden)loadStatus(true)},5000)}
+function stopStatus(){if(timer){clearInterval(timer);timer=null}}
+var PPP={ppp_connected:'已连接',ppp_disconnected:'未连接',ppp_connecting:'连接中…',ppp_disconnecting:'断开中…'};
+var NT={'Limited Service':'受限服务（无 SIM 或未注册）','No Service':'无服务','LTE':'4G LTE','WCDMA':'3G WCDMA','GSM':'2G GSM'};
+function sigBars(v){var n=0;if(v>-65)n=4;else if(v>-80)n=3;else if(v>-95)n=2;else if(v>-110)n=1;return n}
+function loadStatus(quiet){
+  var keys='imei,network_type,sub_network_type,rssi,lte_rsrp,ziccid,cr_version,hw_version,SSID1,AuthMode,lan_ipaddr,wan_ipaddr,ppp_status,ethwan_mode,sim_select,wifi_cur_state,msisdn,MAX_Access_num';
+  return Promise.all([nv(keys),get({cmd:'station_list'})]).then(function(r){
+    var d=r[0]||{},sta=(r[1]&&r[1].station_list)||[];
+    H.st=d;
+    var ppp=d.ppp_status||'';var pt=PPP[ppp]||ppp||'未知';
+    $('#sPpp').innerHTML='<i class="dot '+(ppp==='ppp_connected'?'ok':(ppp==='ppp_disconnected'?'err':'warn'))+'"></i>'+esc(pt);
+    var rs=parseInt(d.lte_rsrp||d.rssi||'',10);var nb=isNaN(rs)?0:sigBars(rs);
+    document.querySelectorAll('#sSig i').forEach(function(el,i){el.classList.toggle('on',i<nb)});
+    $('#sRssi').textContent=isNaN(rs)?'':'('+rs+' dBm)';
+    var nt=d.network_type||'';var ntt=NT[nt]||nt||'未知';
+    $('#sType').textContent=ntt+(d.sub_network_type&&d.sub_network_type!==nt?' / '+d.sub_network_type:'');
+    $('#hdNet').textContent=ntt;
+    $('#hdSig').textContent=(isNaN(rs)?'--':rs+' dBm');
+    $('#sWan').textContent=d.wan_ipaddr||'--';
+    $('#sLan').textContent=d.lan_ipaddr||'--';
+    $('#sSsid').textContent=d.SSID1||'--';
+    $('#sWifi').textContent=d.wifi_cur_state==='1'?'已开启':'已关闭';
+    $('#sImei').textContent=d.imei||'--';
+    $('#sMsisdn').textContent=d.msisdn||'--';
+    $('#sIccid').textContent=d.ziccid||'--';
+    $('#sSim').textContent=d.sim_select||'--';
+    $('#sHw').textContent=d.hw_version||'--';
+    $('#sVer').textContent=d.cr_version||'--';
+    $('#aVer').textContent=d.cr_version||'--';
+    $('#aHw').textContent=d.hw_version||'--';
+    $('#sStaNum').textContent=sta.length;
+    var h='';
+    if(sta.length){
+      h='<table><tr><th>主机名</th><th>IP</th><th>MAC</th></tr>';
+      sta.forEach(function(s){h+='<tr><td>'+esc(s.hostname||'未知')+'</td><td>'+esc(s.ip_addr||'')+'</td><td>'+esc(s.mac_addr||'')+'</td></tr>'});
+      h+='</table>';
+    } else {h='<div class="note">暂无设备连接</div>'}
+    $('#staList').innerHTML=h;
+  }).catch(function(e){if(!quiet)toast('读取状态失败')}).then(function(){if(TOKEN)loadState(true)});
+}
+$('#btnRefresh').addEventListener('click',function(){loadStatus();toast('已刷新')});
+function waitPpp(want){
+  var t0=Date.now();
+  return new Promise(function(res){
+    (function loop(){
+      nv('ppp_status').then(function(j){
+        var v=j.ppp_status||'';
+        if(v===want||Date.now()-t0>12000){res(v)}else{setTimeout(loop,1000)}
+      }).catch(function(){if(Date.now()-t0>12000)res('');else setTimeout(loop,1000)});
+    })();
+  });
+}
+$('#btnConn').addEventListener('click',function(){
+  mask(true,'正在连接网络…');
+  post({goformId:'CONNECT_NETWORK',notCallback:'true'}).then(function(j){
+    if(j.result!=='success'){mask(false);toast('连接请求失败');return}
+    return waitPpp('ppp_connected').then(function(v){mask(false);toast(v==='ppp_connected'?'网络已连接':'连接超时，请检查 SIM 卡');loadStatus()});
+  }).catch(function(){mask(false);toast('操作失败')});
+});
+$('#btnDisc').addEventListener('click',function(){
+  mask(true,'正在断开网络…');
+  post({goformId:'DISCONNECT_NETWORK',notCallback:'true'}).then(function(j){
+    if(j.result!=='success'){mask(false);toast('断开请求失败');return}
+    return waitPpp('ppp_disconnected').then(function(v){mask(false);toast(v==='ppp_disconnected'?'网络已断开':'操作超时');loadStatus()});
+  }).catch(function(){mask(false);toast('操作失败')});
+});
+
+/* ---------- WiFi ---------- */
+var W={};
+function loadWifi(){
+  return nv('m_ssid_enable,wifi_cur_state,SSID1,AuthMode,EncrypType,WPAPSK1_encode,HideSSID,MAX_Access_num,NoForwarding,show_qrcode_flag,MAX_Station_num,wifi_band').then(function(d){
+    W=d;
+    $('#wOn').checked=(d.wifi_cur_state==='1');
+    $('#wOnTxt').textContent=$('#wOn').checked?'已开启':'已关闭';
+    $('#wSsid').value=d.SSID1||'';
+    $('#wPwd').value=d.WPAPSK1_encode?ub64(d.WPAPSK1_encode):'';
+    $('#wAuth').value=d.AuthMode||'WPA2PSK';
+    if($('#wAuth').value!==(d.AuthMode||'WPA2PSK')){$('#wAuth').value='WPA2PSK'}
+    $('#wMax').value=d.MAX_Access_num||'10';
+    $('#wMax').max=d.MAX_Station_num||'32';
+    $('#wHide').checked=(d.HideSSID==='1');
+    $('#wBandNote').textContent='工作频段：2.4GHz（'+((d.wifi_band==='b'||d.wifi_band==='g'||d.wifi_band==='bg')?'b/g/n':'802.11b/g/n')+'） · 最大接入数上限 '+(d.MAX_Station_num||'32');
+    togglePwBox();
+  }).catch(function(){toast('读取 WiFi 配置失败')});
+}
+function togglePwBox(){$('#wPwBox').classList.toggle('hidden',$('#wAuth').value==='OPEN')}
+$('#wAuth').addEventListener('change',togglePwBox);
+$('#wOn').addEventListener('change',function(){
+  var on=$('#wOn').checked;$('#wOnTxt').textContent=on?'已开启':'已关闭';
+  post({goformId:'SET_WIFI_INFO',wifiEnabled:on?'1':'0'}).then(function(j){
+    if(j.result==='success'){toast(on?'WiFi 已开启':'WiFi 已关闭');setTimeout(loadWifi,1200)}else{toast('操作失败');loadWifi()}
+  }).catch(function(){toast('操作失败');loadWifi()});
+});
+$('#btnWifiSave').addEventListener('click',function(){
+  var ssid=$('#wSsid').value.trim(),auth=$('#wAuth').value,pwd=$('#wPwd').value,max=parseInt($('#wMax').value,10);
+  if(!ssid||ssid.length>32){toast('SSID 长度需为 1-32 个字符');return}
+  if(auth!=='OPEN'&&(pwd.length<8||pwd.length>63)){toast('WPA 密码长度需为 8-63 位');return}
+  var lim=parseInt(W.MAX_Station_num||'32',10);if(isNaN(max)||max<1||max>lim){toast('最大接入数需为 1-'+lim);return}
+  var cmap={TKIP:'0',AES:'1'};var cipher=cmap[W.EncrypType]||'2';
+  var body={goformId:'SET_WIFI_SSID1_SETTINGS',ssid:ssid,broadcastSsidEnabled:$('#wHide').checked?'1':'0',MAX_Access_num:String(max),security_mode:auth,cipher:cipher,NoForwarding:W.NoForwarding||'0',show_qrcode_flag:W.show_qrcode_flag||'0'};
+  if(auth==='OPEN'){body.security_shared_mode='NONE'}
+  else {body.security_shared_mode=cipher;body.passphrase=b64(pwd)}
+  mask(true,'正在保存 WiFi 设置…');
+  post(body).then(function(j){
+    mask(false);
+    if(j.result==='success'){toast('保存成功，WiFi 正在重启');setTimeout(loadWifi,2500)}
+    else{toast('保存失败（'+j.result+'）');loadWifi()}
+  }).catch(function(){mask(false);toast('保存失败')});
+});
+
+/* ---------- 短信 ---------- */
+function hex4(s){var r='';for(var i=0;i<s.length;i++){var h=s.charCodeAt(i).toString(16).toUpperCase();while(h.length<4)h='0'+h;r+=h}return r}
+function decSms(c){if(!c)return '';var r='';var m=String(c).match(/[0-9A-Fa-f]{1,4}/g)||[];m.forEach(function(x){var v=parseInt(x,16);if(!isNaN(v)&&v!==0&&v!==9)r+=String.fromCharCode(v)});return r}
+function pad2(n){n=String(n);return n.length<2?'0'+n:n}
+function fmtDate(d){if(!d)return '';var p=String(d).split(',');if(p.length<5)return d;return '20'+p[0]+'-'+pad2(p[1])+'-'+pad2(p[2])+' '+pad2(p[3])+':'+pad2(p[4])}
+function smsTime(){var d=new Date(),tz=-d.getTimezoneOffset()/60;return pad2(d.getFullYear()%100)+';'+pad2(d.getMonth()+1)+';'+pad2(d.getDate())+';'+pad2(d.getHours())+';'+pad2(d.getMinutes())+';'+pad2(d.getSeconds())+';'+(tz>=0?'+':'')+tz}
+function smsCmdWait(cmd,ms){
+  var t0=Date.now();
+  return new Promise(function(res){
+    (function loop(){
+      get({cmd:'sms_cmd_status_info',sms_cmd:cmd}).then(function(j){
+        var v=j.sms_cmd_status_result;
+        if(v==='3'){res('ok')}else if(v==='2'){res('fail')}else if(Date.now()-t0>(ms||8000)){res('timeout')}else{setTimeout(loop,1000)}
+      }).catch(function(){if(Date.now()-t0>(ms||8000))res('timeout');else setTimeout(loop,1000)});
+    })();
+  });
+}
+var SMS=[];
+function loadSms(){
+  return get({cmd:'sms_data_total',page:0,data_per_page:100,mem_store:1,tags:10,order_by:'order by id desc'}).then(function(j){
+    SMS=(j&&j.messages)||[];
+    renderSms();
+  }).catch(function(){$('#smsList').innerHTML='<div class="note">读取短信失败</div>'});
+}
+function renderSms(){
+  if(!SMS.length){$('#smsList').innerHTML='<div class="note">暂无短信</div>';return}
+  var h='';
+  SMS.forEach(function(m){
+    h+='<div class="sms'+(m.tag==='1'?' new':'')+'" data-id="'+esc(m.id)+'">'+
+       '<div class="top"><span class="num">'+esc(m.number||'未知号码')+'</span><span class="time">'+esc(fmtDate(m.date))+'</span></div>'+
+       '<div class="body">'+esc(decSms(m.content))+'</div>'+
+       '<div class="ops"><button class="sec" data-act="del">删除</button></div></div>';
+  });
+  $('#smsList').innerHTML=h;
+}
+$('#smsList').addEventListener('click',function(e){
+  var card=e.target.closest('.sms');if(!card)return;
+  var id=card.dataset.id;var m=SMS.filter(function(x){return String(x.id)===String(id)})[0];
+  if(e.target.dataset.act==='del'){
+    e.stopPropagation();
+    if(!confirm('确定删除这条短信？'))return;
+    mask(true,'正在删除…');
+    post({goformId:'DELETE_SMS',msg_id:id+';',notCallback:'true'}).then(function(){
+      return smsCmdWait(6,6000).then(function(r){mask(false);if(r==='fail')toast('删除失败');loadSms()});
+    }).catch(function(){mask(false);toast('删除失败')});
+    return;
+  }
+  card.classList.toggle('open');
+  if(m&&m.tag==='1'){
+    m.tag='0';card.classList.remove('new');
+    post({goformId:'SET_MSG_READ',msg_id:id+';',tag:0}).catch(function(){});
+  }
+});
+$('#btnSmsRefresh').addEventListener('click',function(){loadSms();toast('已刷新')});
+$('#btnSmsDelAll').addEventListener('click',function(){
+  if(!SMS.length){toast('没有短信');return}
+  if(!confirm('确定删除全部短信？此操作不可恢复。'))return;
+  mask(true,'正在删除…');
+  post({goformId:'ALL_DELETE_SMS',notCallback:'true',which_cgi:'native_inbox'}).then(function(){
+    return smsCmdWait(6,8000).then(function(r){mask(false);if(r==='fail')toast('删除失败');loadSms()});
+  }).catch(function(){mask(false);toast('删除失败')});
+});
+$('#btnSmsClear').addEventListener('click',function(){$('#smsTxt').value=''});
+$('#btnSmsSend').addEventListener('click',function(){
+  var num=$('#smsNum').value.trim(),txt=$('#smsTxt').value;
+  if(!/^\+?[0-9]{3,20}$/.test(num)){toast('请输入正确的手机号码');return}
+  if(!txt){toast('请输入短信内容');return}
+  mask(true,'正在发送短信…');
+  post({goformId:'SEND_SMS',notCallback:'true',Number:num,sms_time:smsTime(),MessageBody:hex4(txt),ID:-1,encode_type:'UNICODE'}).then(function(j){
+    if(j.result!=='success'){mask(false);toast('发送失败（'+(j.result||'错误')+'）');return}
+    return smsCmdWait(4,12000).then(function(r){
+      mask(false);
+      if(r==='ok'){toast('短信已发送');$('#smsTxt').value='';loadSms()}
+      else if(r==='fail'){toast('发送失败，请检查 SIM 卡与信号')}
+      else {toast('发送结果未知，请稍后查看')}
+    });
+  }).catch(function(){mask(false);toast('发送失败')});
+});
+
+/* ---------- 设置 ---------- */
+function loadSet(){
+  get({cmd:'GET_SIM_SELECT'}).then(function(j){
+    var cur=j.sim_select||'';
+    return nv('sim_select_num_type,is_sim_select_password').then(function(c){
+      var list=(c.sim_select_num_type||'').split(',').filter(Boolean);
+      if(!list.length)list=['RSIM_only','ESIM1_only','ESIM2_only'];
+      if(cur&&list.indexOf(cur)<0)list.push(cur);
+      var h='';list.forEach(function(v){h+='<option value="'+esc(v)+'">'+esc(v)+'</option>'});
+      $('#simSel').innerHTML=h;$('#simSel').value=cur;
+      $('#simPwBox').classList.toggle('hidden',c.is_sim_select_password!=='1');
+      H.simCfg=c;
+    });
+  }).catch(function(){});
+  nv('cr_version,hw_version').then(function(d){$('#aVer').textContent=d.cr_version||'--';$('#aHw').textContent=d.hw_version||'--'}).catch(function(){});
+}
+$('#btnPwSave').addEventListener('click',function(){
+  var o=$('#pOld').value,n1=$('#pNew').value,n2=$('#pNew2').value;
+  if(!o){toast('请输入原密码');return}
+  if(n1.length<4||n1.length>32){toast('新密码长度需为 4-32 位');return}
+  if(n1!==n2){toast('两次输入的新密码不一致');return}
+  mask(true,'正在修改密码…');
+  post({goformId:'CHANGE_PASSWORD',oldPassword:b64(o),newPassword:b64(n1)}).then(function(j){
+    mask(false);
+    if(j.result==='success'){
+      var done=function(){toast('密码已修改，请重新登录');setTimeout(function(){showLogin('密码已修改，请用新密码登录')},800)};
+      if(TOKEN){apiPost('/api/webpass',{password:b64(n1)}).then(function(r){if(r&&r.ok)setToken(r.token)}).catch(function(){}).then(done)}else done();
+    }
+    else{toast('修改失败：原密码错误')}
+  }).catch(function(){mask(false);toast('修改失败')});
+});
+$('#btnSimSave').addEventListener('click',function(){
+  var v=$('#simSel').value;if(!v){toast('请选择 SIM');return}
+  var body={goformId:'SET_SIM_SELECT',sim_select:v};
+  if(H.simCfg&&H.simCfg.is_sim_select_password==='1'){body.password=$('#simPw').value}
+  mask(true,'正在保存 SIM 选择…');
+  post(body).then(function(j){
+    mask(false);
+    if(j.result==='success'){toast('已保存，重启设备后生效');loadStatus()}else{toast('保存失败（'+(j.result||'')+'）')}
+  }).catch(function(){mask(false);toast('保存失败')});
+});
+function waitReboot(msg){
+  mask(true,msg);
+  var t0=Date.now();
+  (function loop(){
+    get({cmd:'imei'}).then(function(j){
+      if(j&&j.imei){location.reload()}
+      else if(Date.now()-t0>120000){mask(false);toast('等待超时，请手动刷新页面')}
+      else setTimeout(loop,2500);
+    }).catch(function(){
+      if(Date.now()-t0>120000){mask(false);toast('等待超时，请手动刷新页面')}
+      else setTimeout(loop,2500);
+    });
+  })();
+}
+$('#btnReboot').addEventListener('click',function(){
+  if(!confirm('确定重启设备？当前网络与 WiFi 会中断约 30 秒。'))return;
+  post({goformId:'REBOOT_DEVICE'}).then(function(){waitReboot('设备正在重启，请稍候…')}).catch(function(){waitReboot('设备正在重启，请稍候…')});
+});
+$('#btnFactory').addEventListener('click',function(){
+  if(!confirm('确定恢复出厂设置？所有配置（WiFi、密码、短信等）将被清除！'))return;
+  if(!confirm('再次确认：恢复出厂设置后设备会重启，是否继续？'))return;
+  post({goformId:'RESTORE_FACTORY_SETTINGS'}).then(function(j){
+    if(j.result==='success'||j.result===undefined){waitReboot('正在恢复出厂设置，请稍候…')}
+    else{toast('操作失败（'+(j.result||'')+'）')}
+  }).catch(function(){waitReboot('正在恢复出厂设置，请稍候…')});
+});
+$('#btnLogout').addEventListener('click',function(){
+  post({goformId:'LOGOUT'}).then(function(){setToken('');showLogin('已退出登录')}).catch(function(){setToken('');showLogin('')});
+});
+
+/* ---------- 工具页 ---------- */
+function fmtDur(s){s=parseInt(s,10)||0;var d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);return d+'天'+pad2(h)+':'+pad2(m)+':'+pad2(s%60)}
+function kb2m(k){return (k/1024).toFixed(1)+'M'}
+var LEDNAME={wifi_led:'WiFi 指示灯',modem_g_led:'信号绿灯',modem_r_led:'信号红灯'};
+function renderState(s){
+  if(!s||!s.perf)return;
+  ST=s;
+  $('#rUp').textContent=fmtDur(s.sys.uptime);
+  $('#rLoad').textContent=s.sys.load1+' / '+s.sys.load5+' / '+s.sys.load15;
+  $('#rMem').textContent='已用 '+kb2m(s.sys.mem_used)+' / 共 '+kb2m(s.sys.mem_total)+'（空闲 '+kb2m(s.sys.mem_free)+'，缓存 '+kb2m(s.sys.mem_cache)+'）';
+  $('#rMemBar').style.width=(s.sys.mem_total?Math.min(100,s.sys.mem_used*100/s.sys.mem_total):0)+'%';
+  if(s.swap.active){$('#rSwap').textContent='已启用 已用 '+s.swap.used_kb+'K / 共 '+s.swap.total_kb+'K';$('#rSwapBar').style.width=(s.swap.total_kb?Math.min(100,s.swap.used_kb*100/s.swap.total_kb):0)+'%'}
+  else{$('#rSwap').textContent='未启用（总容量 '+s.swap.total_kb+'K）';$('#rSwapBar').style.width='0%'}
+  $('#rCpu').textContent=s.perf.governor+' @ '+s.perf.cur_mhz+'MHz';
+  $('#rDisk').textContent='系统 '+s.sys.root_used+'K/'+s.sys.root_total+'K · 数据 '+s.sys.ud_used+'K/'+s.sys.ud_total+'K';
+  $('#tPerf').textContent=s.perf.governor+' @ '+s.perf.cur_mhz+'MHz（可选 '+s.perf.avail.join('/')+'MHz）';
+  document.querySelectorAll('#perfBtns button').forEach(function(b){
+    var on=(b.dataset.mode===s.perf.governor)||(b.dataset.mode==='userspace'&&s.perf.governor==='userspace'&&String(s.perf.cur_mhz)===b.dataset.speed);
+    if(s.perf.governor==='ondemand'&&b.dataset.mode==='balanced')on=true;
+    b.classList.toggle('on',!!on);
+  });
+  var lh='';
+  (s.leds||[]).forEach(function(l){
+    lh+='<div class="led-row"><span>'+esc(LEDNAME[l.name]||l.name)+' <span style="color:var(--sub)">('+esc(l.name)+' 触发='+esc(l.trigger)+' 亮度='+l.brightness+')</span></span><span class="ops"><button class="sec" data-led="'+esc(l.name)+'" data-v="1">亮</button><button class="sec" data-led="'+esc(l.name)+'" data-v="0">灭</button></span></div>';
+  });
+  $('#ledList').innerHTML=lh;
+  $('#tQos').textContent=s.qos.enabled?('已开启 下行 '+(s.qos.down_kbps||'不限')+'kbps / 上行 '+(s.qos.up_kbps||'不限')+'kbps'+(s.qos.htb?'（htb 生效中）':'（htb 未生效）')):'未开启';
+  if(s.qos.enabled){if(document.activeElement!==$('#qDown'))$('#qDown').value=s.qos.down_kbps||0;if(document.activeElement!==$('#qUp'))$('#qUp').value=s.qos.up_kbps||0}
+  $('#tDns').textContent=(s.dns.adblock?'去广告开':'去广告关')+' · 内置 '+s.dns.builtin+' 条 · 自定义屏蔽 '+(s.dns.blocked||[]).length+' 条 · 上游 '+(s.dns.upstream_mode==='custom'?('自定义 '+(s.dns.upstreams||[]).join(', ')):'自动')+' · dnsmasq '+(s.dns.running?'运行中 pid '+s.dns.pid:'未运行');
+  var bl='';
+  (s.dns.blocked||[]).forEach(function(d){bl+='<div class="dom"><span>'+esc(d)+'</span><button class="sec" data-unblock="'+esc(d)+'">取消屏蔽</button></div>'});
+  $('#dnsBlockList').innerHTML=bl||'<div class="note">暂无自定义屏蔽域名</div>';
+  if(document.activeElement!==$('#dnsUpMode'))$('#dnsUpMode').value=s.dns.upstream_mode;
+  toggleDnsUp();
+  if(document.activeElement!==$('#dnsUpIn'))$('#dnsUpIn').value=(s.dns.upstreams||[]).join(',');
+  $('#tSwap').textContent=s.swap.active?('已启用 已用 '+s.swap.used_kb+'K / 共 '+s.swap.total_kb+'K'):('未启用（容量 '+s.swap.total_kb+'K）');
+}
+function toggleDnsUp(){$('#dnsUpBox').classList.toggle('hidden',$('#dnsUpMode').value!=='custom')}
+$('#dnsUpMode').addEventListener('change',toggleDnsUp);
+function loadState(quiet){
+  if(!TOKEN)return Promise.resolve(null);
+  return apiGet('/api/state').then(function(j){
+    if(j&&j.ok===false&&j.err==='auth'){setToken('');updateToolAuth();return null}
+    if(j&&j.perf){renderState(j);return j}
+    return null;
+  }).catch(function(){if(!quiet)toast('工具接口不可达');return null});
+}
+function updateToolAuth(){
+  var need=!TOKEN;
+  $('#toolAuth').classList.toggle('hidden',!need);
+  $('#toolBody').classList.toggle('hidden',need);
+}
+function loadTool(){
+  if(!TOKEN){updateToolAuth();return}
+  updateToolAuth();
+  loadState().then(function(s){if(!s&&!TOKEN)updateToolAuth()});
+}
+$('#btnToolAuth').addEventListener('click',function(){
+  var pw=$('#toolPw').value;if(!pw){toast('请输入口令');return}
+  apiLogin(pw).then(function(ok){
+    if(ok){$('#toolPw').value='';toast('验证成功');loadTool()}
+    else{toast('口令错误（可 SSH 执行 uz901 webpass <密码> 重置）')}
+  });
+});
+$('#btnToolRefresh').addEventListener('click',function(){loadTool();toast('已刷新')});
+$('#btnResRefresh').addEventListener('click',function(){loadState();toast('已刷新')});
+function act(path,params,okMsg,btn){
+  if(btn)btn.disabled=true;
+  mask(true,'处理中…');
+  return apiPost(path,params).then(function(j){
+    mask(false);if(btn)btn.disabled=false;
+    if(j&&j.ok){toast(j.out||okMsg||'已完成');return loadState(true)}
+    if(j&&j.err==='auth'){setToken('');updateToolAuth();toast('请先验证工具页口令')}
+    else toast((j&&(j.out||j.err))||'操作失败');
+    return loadState(true);
+  }).catch(function(){mask(false);if(btn)btn.disabled=false;toast('操作失败')});
+}
+$('#perfBtns').addEventListener('click',function(e){
+  var b=e.target.closest('button');if(!b)return;
+  var p={mode:b.dataset.mode};if(b.dataset.speed)p.speed=b.dataset.speed;
+  act('/api/perf',p,'调频已设置',b);
+});
+$('#ledList').addEventListener('click',function(e){
+  var b=e.target.closest('button');if(!b)return;
+  act('/api/led',{action:'set',led:b.dataset.led,value:b.dataset.v},'LED 已设置',b);
+});
+$('#btnLedOff').addEventListener('click',function(){act('/api/led',{action:'off'},'LED 已全部关闭',this)});
+$('#btnLedOn').addEventListener('click',function(){act('/api/led',{action:'on'},'LED 已恢复默认',this)});
+$('#btnQosSet').addEventListener('click',function(){
+  var d=$('#qDown').value.trim()||'0',u=$('#qUp').value.trim()||'0';
+  if(!/^\d{1,7}$/.test(d)||!/^\d{1,7}$/.test(u)){toast('请输入 0-1000000 的数字');return}
+  act('/api/qos',{action:'set',down:d,up:u},'QoS 已应用',this);
+});
+$('#btnQosClear').addEventListener('click',function(){act('/api/qos',{action:'clear'},'QoS 已清除',this)});
+$('#btnDnsOn').addEventListener('click',function(){act('/api/dns',{action:'on'},'去广告已开启',this)});
+$('#btnDnsOff').addEventListener('click',function(){act('/api/dns',{action:'off'},'去广告已关闭',this)});
+$('#btnDnsBlock').addEventListener('click',function(){
+  var d=$('#dnsBlockIn').value.trim().toLowerCase();
+  if(!/^[a-z0-9_.-]{1,253}$/.test(d)){toast('请输入有效域名');return}
+  var btn=this;
+  act('/api/dns',{action:'block',domain:d},'已屏蔽',btn).then(function(){$('#dnsBlockIn').value=''});
+});
+$('#dnsBlockList').addEventListener('click',function(e){
+  var b=e.target.closest('button[data-unblock]');if(!b)return;
+  act('/api/dns',{action:'unblock',domain:b.dataset.unblock},'已取消屏蔽',b);
+});
+$('#btnDnsUpSave').addEventListener('click',function(){
+  if($('#dnsUpMode').value==='auto'){act('/api/dns',{action:'upstream_auto'},'上游已恢复自动',this);return}
+  var s=$('#dnsUpIn').value.replace(/[，、;；\s]+/g,',').replace(/^,|,$/g,'');
+  if(!s){toast('请输入至少一个 IPv4');return}
+  act('/api/dns',{action:'upstream_set',servers:s},'上游 DNS 已保存',this);
+});
+$('#btnSwapOn').addEventListener('click',function(){act('/api/swap',{action:'on'},'交换空间已启用',this)});
+$('#btnSwapOff').addEventListener('click',function(){act('/api/swap',{action:'off'},'交换空间已关闭',this)});
+
+/* ---------- 启动 ---------- */
+get({cmd:'loginfo',multi_data:1}).then(function(j){
+  if(j&&j.loginfo==='ok'){showApp()}else{showLogin('')}
+}).catch(function(){showLogin('无法连接设备，请检查网络')});
+})();
+</script>
+</body>
+</html>

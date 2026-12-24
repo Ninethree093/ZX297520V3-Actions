@@ -16,5 +16,9 @@ fi
 if [ -x /usr/sbin/wb-uz901.sh ]; then
     /usr/sbin/wb-uz901.sh boot &
 fi
+# Web 工具页 JSON API（端口 8080），异常退出自动拉起
+if [ -x /usr/bin/uz901d ]; then
+    ( while true; do /usr/bin/uz901d; sleep 1; done ) &
+fi
 # keep this respawn entry alive so init does not restart it
 exec sleep 100000000

@@ -190,3 +190,57 @@ Filename        Type      Size   Used Priority
 4. 向 `timer` 触发的 LED 写 brightness 会清掉 trigger。
 5. dnsmasq 的 `conf-dir` 指向不存在的目录会**启动失败退出（rc=3）**，所以 `wb-uz901.sh prep` 必须尽早建目录，boot 阶段还会兜底重启/补启动 dnsmasq。
 6. goahead 的 `proc_get` 响应头换行不统一（`\r\n\r\n` 与 `\n\n` 都可能），`uz901-http` 两种都识别。
+
+---
+
+## Web 工具页（后台「工具」标签）
+
+自建单页后台新增了 **工具** 标签页，状态页也多了「系统资源」卡片（运行时间 / 负载 / 内存 / zram 交换 / CPU 调频 / 存储）。所有能力与 `uz901` 命令等价：
+
+| 页面卡片 | 功能 | 对应命令 |
+|---|---|---|
+| 性能与调频 | 省电 312 / 均衡 ondemand / 性能 624 / 锁定 312 / 锁定 624 | `uz901 perf ...` |
+| LED 指示灯 | 每个 LED 单独亮/灭，全部关闭，恢复默认 | `uz901 led ...` |
+| 流量限速（QoS） | 下行/上行 kbps 应用与清除，显示 htb 是否生效 | `uz901 qos ...` |
+| DNS 去广告 | 开/关、内置 6538 条计数、自定义屏蔽域名增删、上游自动/自定义 | `uz901 dns ...` |
+| 交换空间（zram） | 启用/关闭、已用/总量 | `uz901 swap ...` |
+
+### 后端：`uz901d`（端口 8080）
+
+原厂 goahead 虽然带了 CGI 路径（`/etc_ro/cgi-bin`），但实测 `/cgi-bin/*.cgi` 请求直接断连（`Remote end closed connection`），无法使用；因此新增一个 67KB 的静态小服务 `uz901d`（`src/uz901d.c`，zig musl 编译）：
+
+- 监听 `0.0.0.0:8080`，`fork` 处理每个连接，HTTP/1.0 + CORS（回显 Origin，支持 `OPTIONS` 预检）。
+- **只通过 `execv("/usr/bin/uz901", argv)` 调用**，参数在 C 层白名单校验（模式枚举、数字、IPv4、域名 `[A-Za-z0-9_.-]{1,253}`、LED 名枚举），不存在 shell 拼接。
+- 状态由 `uz901 state` 输出单行 JSON，`uz901d` 原样转发；动作返回 `{"ok":bool,"rc":int,"out":"..."}`。
+- 认证：`/etc_rw/uz901/api.pw` 存 `md5(口令)` 十六进制（默认 `12345678`，由 `wb-uz901.sh prep` 首次生成），登录 `POST /api/login`（`password=base64(口令)`）返回 token，之后请求带 `X-UZ901-Auth: <token>`。
+  - 在 Web「设置」页修改登录密码且当前已通过工具页验证时，会自动调用 `/api/webpass` 同步工具口令；也可 SSH 执行 `uz901 webpass <新密码>` 单独修改。
+- 启动：`wb-boot.sh` 里 `( while true; do /usr/bin/uz901d; sleep 1; done ) &` 异常退出自动拉起。
+
+| 接口 | 方法 | 参数 | 说明 |
+|---|---|---|---|
+| `/api/login` | POST | `password=b64` | 返回 `{ok,token}` |
+| `/api/state` | GET | — | 返回完整状态 JSON |
+| `/api/perf` | POST | `mode=powersave\|balanced\|performance\|interactive\|conservative\|userspace`，`userspace` 时 `speed=312\|624` | 调频 |
+| `/api/led` | POST | `action=on\|off` 或 `action=set&led=<名字>&value=0\|1` | LED |
+| `/api/qos` | POST | `action=set&down=<kbps>&up=<kbps>` 或 `action=clear` | 限速 |
+| `/api/dns` | POST | `action=on\|off\|reload\|upstream_auto\|upstream_set&servers=ip,ip\|block&domain=x\|unblock&domain=x` | DNS |
+| `/api/swap` | POST | `action=on\|off` | zram |
+| `/api/webpass` | POST | `password=b64`（需已认证） | 修改工具口令并返回新 token |
+
+`/api/state` 返回结构（字段含义见名）：
+
+```json
+{"perf":{"governor":"ondemand","cur_mhz":312,"avail":[624,312],"set_speed":"<unsupported>"},
+ "leds":[{"name":"wifi_led","trigger":"none","brightness":1}, ...],"led_mode":"on",
+ "qos":{"enabled":0,"down_kbps":0,"up_kbps":0,"down_bytes":"","up_bytes":"","htb":0},
+ "dns":{"adblock":1,"builtin":6538,"blocked":[],"upstream_mode":"auto","upstreams":[],"running":1,"pid":1171},
+ "swap":{"active":1,"total_kb":12284,"used_kb":92},
+ "sys":{"uptime":984,"load1":"33.11","load5":"31.86","load15":"21.59","mem_total":22116,"mem_used":14632,"mem_free":2360,"mem_cache":5124,"root_used":2816,"root_total":2816,"ud_used":320,"ud_total":384}}
+```
+
+### 新增踩坑
+
+7. `uz901d` 主进程若把 `SIGCHLD` 设为 `SIG_IGN`，子进程里 `waitpid()` 会返回 `ECHILD` 拿不到 `uz901` 退出码 → 在 `handle()` 开头恢复 `signal(SIGCHLD, SIG_DFL)`。
+8. 设备 busybox 的 `printf` 内置命令在输出成功后仍返回 1，所以 `/api/state` 只检查输出是否以 `{` 开头，不依赖退出码。
+9. 设备上没有 SFTP（dropbear 未带 sftp-server），上传二进制要直接 `cat > file` 写字节流，不能用文本编码中转。
+10. 调试时可用 `mount --bind` 把 `/tmp` 下的新 `index.html`/`uz901` 临时覆盖 `/etc_ro/web/index.html`、`/usr/bin/uz901`，无需刷机即可验证；测完 `umount` 即可。
