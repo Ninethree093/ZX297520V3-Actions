@@ -74,6 +74,49 @@ jobs:
             build/swapon
             build/uz901d
 
+  kernel:
+    name: 自编内核（P2：linux-3.4 → Image → uImage + LZMA 分块）
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装宿主依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends curl file ca-certificates
+
+      - name: 构建内核并打包
+        run: bash scripts/kernel/build-kernel.sh
+        env:
+          WORK: ${{ github.workspace }}/kbuild
+          OUT: ${{ github.workspace }}/out-kernel
+
+      - name: 产物摘要
+        if: always()
+        run: |
+          set +e
+          echo "=== package.txt ==="; cat out-kernel/package.txt 2>/dev/null | head -40
+          echo "=== provenance.txt ==="; cat out-kernel/provenance.txt 2>/dev/null
+          echo "=== out-kernel ==="; ls -l out-kernel 2>/dev/null | head -40
+          echo "=== build.log tail ==="; tail -40 out-kernel/build.log 2>/dev/null
+
+      - name: 上传内核产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uz901-kernel
+          path: |
+            out-kernel/Image
+            out-kernel/uImage
+            out-kernel/cpuap_*.lzma
+            out-kernel/package.txt
+            out-kernel/provenance.txt
+            out-kernel/config
+            out-kernel/build.log
+            out-kernel/merge.log
+          if-no-files-found: warn
+
   image:
     name: 组装可刷写 rootfs 镜像（需要 BASE_ROOTFS_URL 变量）
     runs-on: ubuntu-latest

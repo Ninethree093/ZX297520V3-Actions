@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+#
+# build-kernel.sh - rebuild the UZ901 (ZX297520V3, 8M SPI NOR) Linux 3.4.110-rt140
+# kernel from the public zx297520v3-mainline/linux-3.4 tree and package it in the
+# exact layout the stock U-Boot loader expects.
+#
+# Inputs (all in this directory):
+#   include/                 missing headers reconstructed for the mainline tree
+#   cpko_stub.c              weak stubs for modem-side (cpko) symbols
+#   uz901_8m.fragment        kernel config fragment merged over zx297510ufi_defconfig
+#   cpuap_hdr_384.bin        stock 384-byte cpuap header (reused verbatim)
+#   pack_cpuap.py            uImage + LZMA chunk packer
+#   autostub.py              link-error -> weak stub generator
+#
+# Env:
+#   WORK   scratch dir (default ./kbuild)      OUT   output dir (default ./out)
+#   JOBS   parallel make jobs (default nproc)   SKIP_TC=1 skip toolchain install
+#
+set -euo pipefail
+export LC_ALL=C
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+WORK=${WORK:-$PWD/kbuild}
+OUT=${OUT:-$PWD/out}
+JOBS=${JOBS:-$(nproc)}
+SRC=$WORK/linux-3.4
+CROSS=arm-linux-gnueabi-
+SRC_URL="https://codeload.github.com/zx297520v3-mainline/linux-3.4/tar.gz/refs/heads/master"
+
+mkdir -p "$WORK" "$OUT"
+
+# ---------------------------------------------------------------------------
+# 1. cross toolchain: Ubuntu/Linaro gcc 4.9.2 arm-linux-gnueabi (soft float),
+#    the same generation as the stock "gcc 4.9.4 (Buildroot 2015.08.1)".
+#    Packages come from old-releases.ubuntu.com and are unpacked straight into /.
+# ---------------------------------------------------------------------------
+TC_UNIV=http://old-releases.ubuntu.com/ubuntu/pool/universe/g/gcc-4.9-armel-cross
+TC_MAIN=http://old-releases.ubuntu.com/ubuntu/pool/main
+TC_DEBS=(
+  "$TC_UNIV/gcc-4.9-arm-linux-gnueabi_4.9.2-10ubuntu10cross0.6_amd64.deb"
+  "$TC_UNIV/cpp-4.9-arm-linux-gnueabi_4.9.2-10ubuntu10cross0.6_amd64.deb"
+  "$TC_UNIV/gcc-4.9-arm-linux-gnueabi-base_4.9.2-10ubuntu10cross0.6_amd64.deb"
+  "$TC_UNIV/libgcc-4.9-dev-armel-cross_4.9.2-10ubuntu10cross0.6_all.deb"
+  "$TC_UNIV/libgcc1-armel-cross_4.9.2-10ubuntu10cross0.6_all.deb"
+  "$TC_MAIN/b/binutils/binutils-arm-linux-gnueabi_2.25.1-6ubuntu1_amd64.deb"
+  "$TC_MAIN/c/cross-toolchain-base/libc6-armel-cross_2.21-0ubuntu4cross8_all.deb"
+  "$TC_MAIN/c/cross-toolchain-base/libc6-dev-armel-cross_2.21-0ubuntu4cross8_all.deb"
+  "$TC_MAIN/c/cross-toolchain-base/linux-libc-dev-armel-cross_4.2.0-7.7cross8_all.deb"
+  "$TC_MAIN/m/mpfr4/libmpfr4_3.1.2-1_amd64.deb"
+  "$TC_MAIN/i/isl/libisl13_0.14-1_amd64.deb"
+  "$TC_MAIN/c/cloog/libcloog-isl4_0.18.0-2_amd64.deb"
+)
+
+install_toolchain() {
+  echo "== installing gcc 4.9.2 arm-linux-gnueabi cross toolchain"
+  mkdir -p "$WORK/debs"
+  for url in "${TC_DEBS[@]}"; do
+    f="$WORK/debs/$(basename "$url")"
+    [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "$url"
+  done
+  # libmpc.so.3 is not in old-releases; every supported runner already has it
+  if ! ls /usr/lib/x86_64-linux-gnu/libmpc.so.3 >/dev/null 2>&1; then
+    sudo apt-get update -qq && sudo apt-get install -y -qq libmpc3
+  fi
+  for f in "$WORK"/debs/*.deb; do sudo dpkg -x "$f" /; done
+  # the deb only ships arm-linux-gnueabi-gcc-4.9; the kernel wants ...-gcc
+  sudo ln -sf /usr/bin/arm-linux-gnueabi-gcc-4.9 /usr/bin/arm-linux-gnueabi-gcc
+  sudo ln -sf /usr/bin/arm-linux-gnueabi-cpp-4.9 /usr/bin/arm-linux-gnueabi-cpp
+  arm-linux-gnueabi-gcc --version | head -1
+  echo 'int main(void){return 0;}' > "$WORK/tc_test.c"
+  arm-linux-gnueabi-gcc -static "$WORK/tc_test.c" -o "$WORK/tc_test"
+  echo "toolchain ok: $(file -b "$WORK/tc_test" 2>/dev/null || echo built)"
+}
+
+if [ "${SKIP_TC:-0}" != "1" ]; then
+  install_toolchain
+fi
+
+# ---------------------------------------------------------------------------
+# 2. source tree
+# ---------------------------------------------------------------------------
+if [ ! -d "$SRC" ]; then
+  echo "== downloading $SRC_URL"
+  curl -fsSL --retry 3 -o "$WORK/src.tar.gz" "$SRC_URL"
+  tar -xzf "$WORK/src.tar.gz" -C "$WORK"
+  mv "$WORK/linux-3.4-master" "$SRC"
+fi
+echo "== source tree: $SRC"
+
+# ---------------------------------------------------------------------------
+# 3. apply the missing headers / stubs / Kconfig entries
+# ---------------------------------------------------------------------------
+echo "== applying headers and stubs"
+cp "$HERE"/include/*.h "$SRC/include/"
+cp "$HERE"/include/mach/*.h "$SRC/arch/arm/mach-zx297520v3/include/mach/"
+mkdir -p "$SRC/include/linux/irqchip"
+cp "$HERE"/include/linux/irqchip/arm-gic.h "$SRC/include/linux/irqchip/arm-gic.h"
+
+cp "$HERE/cpko_stub.c" "$SRC/drivers/misc/cpko_stub.c"
+grep -q 'cpko_stub.o' "$SRC/drivers/misc/Makefile" || \
+  echo 'obj-y += cpko_stub.o' >> "$SRC/drivers/misc/Makefile"
+
+# Kconfig symbols referenced by the vendor Makefiles but never defined upstream
+if ! grep -q '^config ZX234290_ADC' "$SRC/drivers/mfd/Kconfig"; then
+  cat >> "$SRC/drivers/mfd/Kconfig" <<'EOF'
+
+config ZX234290_ADC
+	bool "ZX234290 ADC (gpadc)"
+	depends on MFD_ZX234290
+	default y
+	help
+	  ADC sub-device of the ZX234290 PMIC (drivers/mfd/zx234290-adc.c).
+	  The vendor Makefile already builds it for MFD_ZX234290; this entry
+	  only gives the symbol a Kconfig definition.
+EOF
+fi
+if ! grep -q '^config KEYBOARD_ZX234290_UFI' "$SRC/drivers/input/keyboard/Kconfig"; then
+  cat >> "$SRC/drivers/input/keyboard/Kconfig" <<'EOF'
+
+config KEYBOARD_ZX234290_UFI
+	bool "ZX234290 UFI keypad / PMIC children"
+	depends on MFD_ZX234290
+	help
+	  Gates the zx234290 MFD child registration (regulators, rtc, gpadc)
+	  in drivers/mfd/zx234290-core.c.  Required on the UZ901 board.
+EOF
+fi
+
+# ---------------------------------------------------------------------------
+# 4. configuration
+# ---------------------------------------------------------------------------
+echo "== configuring"
+cd "$SRC"
+make ARCH=arm zx297510ufi_defconfig >/dev/null
+scripts/kconfig/merge_config.sh -m .config "$HERE/uz901_8m.fragment" > "$OUT/merge.log" 2>&1 || true
+yes "" | make ARCH=arm oldconfig > "$OUT/oldconfig.log" 2>&1 || true
+cp .config "$OUT/config"
+grep -E '^CONFIG_(ARCH_ZX297520V3|PREEMPT_RT_FULL|SWAP|MIN_8M_VERSION|MODULES)=' .config || true
+if ! grep -q '^CONFIG_ARCH_ZX297520V3=y' .config; then
+  echo "ERROR: ARCH_ZX297520V3 not selected after merge" >&2
+  exit 1
+fi
+
+# ---------------------------------------------------------------------------
+# 5. build (with automatic weak stubs for unresolved modem symbols)
+# ---------------------------------------------------------------------------
+echo "== building"
+: > "$OUT/undefined.log"
+for attempt in 1 2 3 4 5 6 7 8; do
+  echo "-- attempt $attempt"
+  if make ARCH=arm CROSS_COMPILE=$CROSS -j"$JOBS" Image > "$OUT/build.log" 2>&1; then
+    echo "build ok on attempt $attempt"
+    break
+  fi
+  added=$(python3 "$HERE/autostub.py" "$OUT/build.log" "$SRC/drivers/misc/cpko_stub.c" | tee /dev/stderr | sed -n 's/^autostub-count=//p')
+  if [ "${added:-0}" = "0" ]; then
+    echo "ERROR: build failed and no undefined symbols could be stubbed" >&2
+    tail -60 "$OUT/build.log" >&2
+    exit 1
+  fi
+  if [ "$attempt" = "8" ]; then
+    echo "ERROR: too many stub iterations" >&2
+    exit 1
+  fi
+done
+ls -l arch/arm/boot/Image
+
+# ---------------------------------------------------------------------------
+# 6. package
+# ---------------------------------------------------------------------------
+echo "== packaging"
+cp arch/arm/boot/Image "$OUT/Image"
+set +e
+python3 "$HERE/pack_cpuap.py" --image "$OUT/Image" --hdr "$HERE/cpuap_hdr_384.bin" \
+        --out "$OUT" --name "Linux-3.4.110-rt140" | tee "$OUT/package_stdout.txt"
+rc=${PIPESTATUS[0]}
+set -e
+
+# extra provenance
+{
+  echo "kernel version : $(make -s ARCH=arm kernelversion 2>/dev/null || echo 3.4.110)"
+  echo "localversion   : $(cat localversion-rt 2>/dev/null || true)"
+  echo "gcc            : $(arm-linux-gnueabi-gcc --version | head -1)"
+  echo "config         : $OUT/config"
+  echo "uImage sha256  : $(sha256sum "$OUT/uImage" | cut -d' ' -f1)"
+  echo "Image sha256   : $(sha256sum "$OUT/Image" | cut -d' ' -f1)"
+} > "$OUT/provenance.txt"
+cat "$OUT/provenance.txt"
+
+exit $rc
