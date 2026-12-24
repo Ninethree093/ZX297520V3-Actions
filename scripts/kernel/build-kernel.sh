@@ -148,6 +148,19 @@ fi
 #    net_ext_modul.c's module_param() declare it int
 sed -i 's/^unsigned long skb_num_limit = 6000;/int skb_num_limit = 6000;/' \
   "$SRC/net/core/SI/net_other.c"
+# 3) drivers/misc/zcat/logcat_drv_cp.c (built unconditionally) reads a 32-bit
+#    ZCAT mode flag from IRAM; the v3 memory.h never defines its address.
+if ! grep -q 'IRAM_BASE_ADDR_ZCAT_MODE' "$SRC/arch/arm/mach-zx297520v3/include/mach/memory.h"; then
+  cat >> "$SRC/arch/arm/mach-zx297520v3/include/mach/memory.h" <<'EOF'
+
+/* IRAM flags referenced by drivers/misc/zcat/logcat_drv_cp.c and
+ * include/linux/ramdump/ramdump_oss.h but never defined for v3 upstream.
+ * Placed in spare IRAM after the Linux trace areas; only read through a
+ * diagnostic ioctl. */
+#define IRAM_BASE_ADDR_ZCAT_MODE    ((unsigned long)ZX_IRAM0_BASE + 0x5400)
+#define IRAM_BASE_ADDR_RAMDUMP_MODE ((unsigned long)ZX_IRAM0_BASE + 0x5404)
+EOF
+fi
 
 # ---------------------------------------------------------------------------
 # 4. configuration
