@@ -47,6 +47,7 @@ TC_DEBS=(
   "$TC_MAIN/c/cross-toolchain-base/libc6-dev-armel-cross_2.21-0ubuntu4cross8_all.deb"
   "$TC_MAIN/c/cross-toolchain-base/linux-libc-dev-armel-cross_4.2.0-7.7cross8_all.deb"
   "$TC_MAIN/m/mpfr4/libmpfr4_3.1.2-1_amd64.deb"
+  "$TC_MAIN/i/isl/libisl10_0.11.2-1_amd64.deb"
   "$TC_MAIN/i/isl/libisl13_0.14-1_amd64.deb"
   "$TC_MAIN/c/cloog/libcloog-isl4_0.18.0-2_amd64.deb"
 )
@@ -67,6 +68,8 @@ install_toolchain() {
   sudo ln -sf /usr/bin/arm-linux-gnueabi-gcc-4.9 /usr/bin/arm-linux-gnueabi-gcc
   sudo ln -sf /usr/bin/arm-linux-gnueabi-cpp-4.9 /usr/bin/arm-linux-gnueabi-cpp
   arm-linux-gnueabi-gcc --version | head -1
+  echo "-- cc1 shared library check:"
+  ldd /usr/lib/gcc-cross/arm-linux-gnueabi/4.9/cc1 | grep -i "not found" || echo "all cc1 libs resolved"
   echo 'int main(void){return 0;}' > "$WORK/tc_test.c"
   arm-linux-gnueabi-gcc -static "$WORK/tc_test.c" -o "$WORK/tc_test"
   echo "toolchain ok: $(file -b "$WORK/tc_test" 2>/dev/null || echo built)"
