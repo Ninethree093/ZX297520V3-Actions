@@ -51,5 +51,6 @@ int zAti2_RegRecvCb(T_ZAti2_AtRecvFunc cb);
 void zUsat_RegisterSendMsgFun(ZUSAT_SENDATCMDTOACCESSCHANNEL_FUNC cb);
 void zUsat_SendAtCmd(unsigned int ch_id, const unsigned char *data,
                      unsigned short dataLen, unsigned int chInd);
+unsigned int zAt_AutoTestInit(void);
 
 #endif /* _ZPSI_API_H_ */
