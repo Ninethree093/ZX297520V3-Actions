@@ -25,6 +25,9 @@ WORK="${WORK:-$PWD/uboot-work}"
 SRC_URL="${SRC_URL:-https://github.com/zx297520v3-mainline/u-boot-mainline.git}"
 TEXT_BASE="${TEXT_BASE:-0x21DF0000}"
 RAM_SIZE="${RAM_SIZE:-0x2000000}"
+# vendor kernel uImage entry is 0x20448000; stock load.c sets
+# bi_boot_params = (entry - 0x8000) + 0x100 -> ATAGs at 0x20440100
+ATAG_ADDR="${ATAG_ADDR:-0x20440100}"
 CROSS="${CROSS:-arm-none-eabi-}"
 
 mkdir -p "$OUT" "$WORK"
@@ -37,12 +40,12 @@ SRC="$WORK/src"
 echo "== u-boot source: $(git -C "$SRC" log -1 --format='%h %cs %s' 2>/dev/null || echo unknown)"
 
 echo "== patching defconfig / dts / board / env"
-python3 - "$SRC" "$TEXT_BASE" "$RAM_SIZE" <<'PYEOF'
+python3 - "$SRC" "$TEXT_BASE" "$RAM_SIZE" "$ATAG_ADDR" <<'PYEOF'
 import os
 import re
 import sys
 
-src, text_base, ram_size = sys.argv[1], sys.argv[2], sys.argv[3]
+src, text_base, ram_size, atag_addr = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 
 # 1) defconfig -------------------------------------------------------------
 p = os.path.join(src, "configs/zx297520v3_defconfig")
@@ -76,7 +79,14 @@ if s2 != s:
 else:
     print("WARN: dts memory node not patched")
 
-# 3) board: bi_arch_number = 7523 (MACH_TYPE_ZX297520V3) --------------------
+# 3) board: bi_arch_number = 7523 + bi_boot_params (ATAG address) ----------
+# Mainline U-Boot never sets gd->bd->bi_boot_params (bd_info is zeroed in
+# board_init_f), so bootm's ATAG path wrote its tags to address 0 and passed
+# r2 = 0 to the kernel.  The vendor 3.4 kernel then fell back to
+# PAGE_OFFSET + atag_offset (0xc0000100 -> no ATAG_CORE) and booted with no
+# memory bank and no command line -> silent early death.  The stock loader
+# (drivers/misc/load.c) sets bi_boot_params = (entry - 0x8000) + 0x100,
+# i.e. 0x20440100 for our uImage entry 0x20448000.
 p = os.path.join(src, "board/zx/zx297520v3/zx297520v3.c")
 s = open(p, "r", encoding="utf-8").read()
 if "bi_arch_number" not in s:
@@ -87,9 +97,14 @@ if "bi_arch_number" not in s:
     if marker in s:
         s = s.replace(marker,
                       "\t/* vendor 3.4 kernel is ATAG based: MACH_TYPE_ZX297520V3 = 7523 */\n"
-                      "\tgd->bd->bi_arch_number = 7523;\n\n" + marker, 1)
+                      "\tgd->bd->bi_arch_number = 7523;\n"
+                      "\t/* stock load.c: bi_boot_params = (entry - 0x8000) + 0x100 */\n"
+                      "\tgd->bd->bi_boot_params = " + atag_addr + "UL;\n"
+                      "\tprintf(\"ATAGs @ 0x%lx  machid %d  DRAM 0x%lx+0x%lx\\n\",\n"
+                      "\t       (ulong)gd->bd->bi_boot_params, (int)gd->bd->bi_arch_number,\n"
+                      "\t       (ulong)gd->bd->bi_dram[0].start, (ulong)gd->bd->bi_dram[0].size);\n\n" + marker, 1)
         open(p, "w", encoding="utf-8", newline="").write(s)
-        print("patched board: bi_arch_number = 7523")
+        print("patched board: bi_arch_number = 7523, bi_boot_params = %s" % atag_addr)
     else:
         print("WARN: board marker not found, machid env will still be used")
 else:
@@ -131,6 +146,7 @@ cp u-boot.bin u-boot.map .config "$OUT/"
   echo "source         : $(git log -1 --format='%h %cs %s' 2>/dev/null || echo unknown)"
   echo "TEXT_BASE      : $TEXT_BASE"
   echo "RAM_SIZE       : $RAM_SIZE"
+  echo "ATAG_ADDR      : $ATAG_ADDR (bi_boot_params)"
   echo "compiler       : $(${CROSS}gcc --version | head -1)"
   echo "u-boot.bin size: $(stat -c %s u-boot.bin) bytes"
   echo "u-boot.bin sha256: $(sha256sum u-boot.bin | cut -d' ' -f1)"
