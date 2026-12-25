@@ -5,31 +5,32 @@ zx_rescue.py - ZX297520V3 (ZTE UZ901 / MF920U 等同平台设备) 一键救砖 /
 
 把整套"短接 BOOT+1.8V -> BootROM 下载 -> openloader 两段式 RAM 引导 ->
 uboot_failsafe Web 界面 -> 写入 flash"的救砖流程封装成一个可单文件分享的脚本。
+零第三方依赖：串口直接调用系统 API（Windows kernel32 / Linux·macOS termios），
+不需要 pip install 任何组件；引导文件（openloader + uboot_failsafe）已内嵌。
+
+适用设备范围
+------------
+  * 主验证设备：UZ901 随身 WiFi (主板 V1.6)，SoC ZX297520V3 (Cortex-A7)，
+    8MB SPI NOR (ZD25LQ64A)，32MB RAM，6 分区 (zloader / nvrofs / uboot /
+    imagefs / rootfs / userdata)。
+  * 兼容范围：其它 ZX297520V3 + SPI NOR 的 ZTE 设备，只要 BootROM 下载协议
+    一致、允许 RAM 引导 openloader + uboot_failsafe 即可。脚本连接后以设备
+    /get_flash_info 与 /get_partitions 的回报为准校验闪存容量和分区大小，
+    不写死 8MB / 分区表（UZ901 的 8MB 布局只用于本地预检和提示）。
+  * 不适用：ZX297520V3 的 NAND / eMMC 版本（failsafe 只支持 SPI NOR）、
+    其它 SoC、zloader 分区（脚本拒绝写）。
 
 典型用法
 --------
-  # 1) 刷 rootfs（最常用：rootfs 坏了反复重启 / 想换定制系统）
-  python zx_rescue.py flash rootfs_flash.bin
-
-  # 2) 整片 8MB 恢复（需要你设备的完整 8MB 备份，高危）
-  python zx_rescue.py flash full_flash_8M.bin --part full --yes
-
-  # 3) 只进 Web Failsafe（之后用浏览器操作 / 或让别的工具接管）
-  python zx_rescue.py ramboot
-
-  # 4) 刷之前先备份当前整片 flash
+  python zx_rescue.py                 # 交互式菜单（双击桌面脚本走这里）
+  python zx_rescue.py menu            # 同上
+  python zx_rescue.py flash rootfs_flash.bin           # 刷 rootfs（最常用）
+  python zx_rescue.py flash full_flash_8M.bin --part full --yes   # 整片恢复（高危）
+  python zx_rescue.py ramboot --browser               # 只进 Web Failsafe 并自动开浏览器
+  python zx_rescue.py ramboot --no-browser            # 只进 Web Failsafe，手动开浏览器
   python zx_rescue.py backup full -o my_backup_8M.bin
-
-  # 5) 查看设备状态（failsafe 是否在线、闪存型号、分区表、bootargs）
   python zx_rescue.py status
-
-  # 6) 离线自检（不需要硬件，CI 里也会跑）
   python zx_rescue.py self-test
-
-依赖
-----
-  pip install pyserial        # 默认串口模式（Windows 保留 RNDIS 驱动，推荐）
-  pip install pyusb           # 可选：--usb-bulk 走 libusb/WinUSB 原始端点
 
 设备进入下载模式（一次性硬件动作，脚本会一直等）
 ------------------------------------------------
@@ -38,6 +39,7 @@ uboot_failsafe Web 界面 -> 写入 flash"的救砖流程封装成一个可单�
   3. 用镊子把 BOOT 与 1.8V 短接并保持；
   4. 插入 USB 上电，Windows 设备管理器出现 "DL1 Interface (COMx)" 后松开短接；
   5. 脚本会自动识别 DL1 串口并完成后续全部步骤。
+  Windows 10/11 自带 usbser 驱动，通常插上就能出现 COM 口；Linux 需 dialout 组权限。
 
 脚本内嵌的引导文件（可用 --stage1 / --stage2 换成自己的文件）
 ------------------------------------------------------------
@@ -45,6 +47,8 @@ uboot_failsafe Web 界面 -> 写入 flash"的救砖流程封装成一个可单�
           zx297520v3-mainline/openloader（带 0x1B8 引导头，entry 0x000821B9）
   stage2  uboot_failsafe.bin    301480 B  sha256 705b1587...b530
           WifiChan/7520v3-u-boot 的 ZX297520V3 Web Failsafe U-Boot（RNDIS + Web）
+  可选 --usb-bulk 走 libusb 原始 USB bulk 端点（需要自己装 pyusb + WinUSB 驱动，
+  默认串口模式不需要任何额外组件）
 
 协议与致谢
 ----------
@@ -72,7 +76,7 @@ import urllib.error
 import urllib.request
 import zlib
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 # ---------------------------------------------------------------------------
 # Embedded bootloader payloads (zlib + base64, verified against sha256 below)
@@ -83,7 +87,7 @@ STAGE2_NAME = "uboot_failsafe.bin"
 STAGE2_SHA256 = "705b15870758c125f4e64cbc5bfe9e86ba2f7309fde6be35312d62c5c979b530"
 
 _STAGE1_ZB64 = (
-    "eNrtV/9zG8UVf3c66U4n2ZJITGVbJHd2klqOA45J3DRQOMvJ5STbIEJSTALTO32zVDuWajtpwrSghEBMCB3LTgZJNtQpdOowLbjp"
+        "eNrtV/9zG8UVf3c66U4n2ZJITGVbJHd2klqOA45J3DRQOMvJ5STbIEJSTALTO32zVDuWajtpwrSghEBMCB3LTgZJNtQpdOowLbjp"
     "pE0Y0iopdEigU8lJOslMhwpaqpZCa1oYE+XL9Z3sguEv6A+9mc++L/v27dvdt1+OgS2wpfMrq5tWfn1l2AL///4XvnEGTvDM51Ri"
     "RszMsXu8CJ1797+ZQZ20cx21BjbMtllNAsSPwUsZmsnSWKPnYbr6EwNyRp7M65EuRM0Nn8RPZsS7ywBuR7gQOjcbmdJfPZ85ysix"
     "DRmRigvE5DHyJbOoF6HBlK3bydbpcmWcOvOeynLbHOrMX9TAog8LkyfPn58+pnvpqUkiQfBtJDtEj2TspiEy8VsKeEhQw4ZDCdfO"
@@ -127,7 +131,7 @@ _STAGE1_ZB64 = (
     "jsbJfsFc3I7BftEcV3jOuje6K9g/Ma0+gqkM/7g2S/8D4AwTaQ=="
 )
 _STAGE2_ZB64 = (
-    "eNq0vQ14VMW9Pz5nd5MsSYATkkCMQc5qVMSgB0SLSmWBoHiLdYHwUsvVtKUt9doaLSoq1YVsIAa2BpLwJjGr+Ir2Niq2lvoSBa21"
+        "eNq0vQ14VMW9Pz5nd5MsSYATkkCMQc5qVMSgB0SLSmWBoHiLdYHwUsvVtKUt9doaLSoq1YVsIAa2BpLwJjGr+Ir2Niq2lvoSBa21"
     "eIuCt1xEPXuWIyFRGt+5vuX/+czMSVKv9Xf/b/s885zZOfM+3/m+z5wnhOgq6mnz/lmoFm9FOhAs461IHMFBiAbeiqQQ/v70b958"
     "s+M3eaLHyvyzMHrPKE84SYRL0yE8C/ekMoN7fpYe6qTSQ3ra0zP2XOL2jkp2xqxRXr5Y1zlDJN0JsaQ7xEylh4q6zsEilb4sJLr/"
     "Wf0hlBci6TUKthPX7fDZ6AnR6oX2JF2/je3f0MbMf9JG5/+y/2bkn9cd/Yb+z3jlf1d/zTfUf9Y31P/A/7L+Pd9Q/ynfUH/41f9d"
@@ -2454,8 +2458,249 @@ def prepare_stage1(stage1_data, sram_addr):
 
 
 # ---------------------------------------------------------------------------
-# Transports: USB bulk (pyusb, optional) / serial CDC (pyserial, default)
+# Transports: serial CDC (native, zero dependency) / USB bulk (pyusb, optional)
 # ---------------------------------------------------------------------------
+class _WinSerial:
+    """Minimal Windows COM port backend using ctypes/kernel32 (no pyserial)."""
+
+    def __init__(self, port, baud=115200):
+        import ctypes
+        from ctypes import wintypes as wt
+
+        self._ct = ctypes
+        self.timeout = 0.05
+        self._closed = False
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self._k32 = k32
+
+        k32.CreateFileW.argtypes = [wt.LPCWSTR, wt.DWORD, wt.DWORD, wt.LPVOID, wt.DWORD, wt.DWORD, wt.HANDLE]
+        k32.CreateFileW.restype = wt.HANDLE
+        k32.CloseHandle.argtypes = [wt.HANDLE]
+        k32.CloseHandle.restype = wt.BOOL
+        k32.SetupComm.argtypes = [wt.HANDLE, wt.DWORD, wt.DWORD]
+        k32.SetupComm.restype = wt.BOOL
+        k32.GetCommState.argtypes = [wt.HANDLE, wt.LPVOID]
+        k32.GetCommState.restype = wt.BOOL
+        k32.SetCommState.argtypes = [wt.HANDLE, wt.LPVOID]
+        k32.SetCommState.restype = wt.BOOL
+        k32.SetCommTimeouts.argtypes = [wt.HANDLE, wt.LPVOID]
+        k32.SetCommTimeouts.restype = wt.BOOL
+        k32.PurgeComm.argtypes = [wt.HANDLE, wt.DWORD]
+        k32.PurgeComm.restype = wt.BOOL
+        k32.EscapeCommFunction.argtypes = [wt.HANDLE, wt.DWORD]
+        k32.EscapeCommFunction.restype = wt.BOOL
+        k32.ReadFile.argtypes = [wt.HANDLE, wt.LPVOID, wt.DWORD, ctypes.POINTER(wt.DWORD), wt.LPVOID]
+        k32.ReadFile.restype = wt.BOOL
+        k32.WriteFile.argtypes = [wt.HANDLE, wt.LPCVOID, wt.DWORD, ctypes.POINTER(wt.DWORD), wt.LPVOID]
+        k32.WriteFile.restype = wt.BOOL
+
+        class DCB(ctypes.Structure):
+            _fields_ = [
+                ("DCBlength", wt.DWORD),
+                ("BaudRate", wt.DWORD),
+                ("Flags", wt.DWORD),
+                ("wReserved", wt.WORD),
+                ("XonLim", wt.WORD),
+                ("XoffLim", wt.WORD),
+                ("ByteSize", wt.BYTE),
+                ("Parity", wt.BYTE),
+                ("StopBits", wt.BYTE),
+                ("XonChar", ctypes.c_char),
+                ("XoffChar", ctypes.c_char),
+                ("ErrorChar", ctypes.c_char),
+                ("EofChar", ctypes.c_char),
+                ("EvtChar", ctypes.c_char),
+                ("wReserved1", wt.WORD),
+            ]
+
+        class COMMTIMEOUTS(ctypes.Structure):
+            _fields_ = [
+                ("ReadIntervalTimeout", wt.DWORD),
+                ("ReadTotalTimeoutMultiplier", wt.DWORD),
+                ("ReadTotalTimeoutConstant", wt.DWORD),
+                ("WriteTotalTimeoutMultiplier", wt.DWORD),
+                ("WriteTotalTimeoutConstant", wt.DWORD),
+            ]
+
+        self._COMMTIMEOUTS = COMMTIMEOUTS
+
+        name = port if port.startswith("\\\\.\\") else ("\\\\.\\" + port)
+        GENERIC_READ = 0x80000000
+        GENERIC_WRITE = 0x40000000
+        OPEN_EXISTING = 3
+        h = k32.CreateFileW(name, GENERIC_READ | GENERIC_WRITE, 0, None, OPEN_EXISTING, 0, None)
+        invalid = ctypes.c_void_p(-1).value
+        if not h or h == invalid:
+            raise OSError("无法打开串口 %s (WinError %d)" % (port, ctypes.get_last_error()))
+        self.h = h
+
+        dcb = DCB()
+        dcb.DCBlength = ctypes.sizeof(DCB)
+        if not k32.GetCommState(h, ctypes.byref(dcb)):
+            err = ctypes.get_last_error()
+            self.close()
+            raise OSError("GetCommState(%s) 失败 (WinError %d)" % (port, err))
+        dcb.BaudRate = int(baud)
+        dcb.ByteSize = 8
+        dcb.Parity = 0      # NOPARITY
+        dcb.StopBits = 0    # ONESTOPBIT
+        # fBinary(1) | fDtrControl=ENABLE(0x10) | fRtsControl=ENABLE(0x1000)
+        dcb.Flags = 0x1011
+        if not k32.SetCommState(h, ctypes.byref(dcb)):
+            err = ctypes.get_last_error()
+            self.close()
+            raise OSError("SetCommState(%s) 失败 (WinError %d)" % (port, err))
+        k32.SetupComm(h, 262144, 262144)
+        k32.EscapeCommFunction(h, 5)   # SETDTR
+        k32.EscapeCommFunction(h, 3)   # SETRTS
+        self.reset_input_buffer()
+        self._set_timeouts(50)
+
+    def _set_timeouts(self, ms):
+        ct = self._ct
+        to = self._COMMTIMEOUTS()
+        # MAXDWORD / MAXDWORD / C : wait for any byte, return after C ms at most
+        to.ReadIntervalTimeout = 0xFFFFFFFF
+        to.ReadTotalTimeoutMultiplier = 0xFFFFFFFF
+        to.ReadTotalTimeoutConstant = max(0, int(ms))
+        to.WriteTotalTimeoutMultiplier = 0
+        to.WriteTotalTimeoutConstant = 30000
+        self._k32.SetCommTimeouts(self.h, ct.byref(to))
+
+    def write(self, data):
+        ct = self._ct
+        view = memoryview(data)
+        total = 0
+        while total < len(view):
+            chunk = bytes(view[total:total + 65536])
+            n = ct.wintypes.DWORD(0)
+            if not self._k32.WriteFile(self.h, chunk, len(chunk), ct.byref(n), None):
+                raise OSError("串口写入失败 (WinError %d)" % ct.get_last_error())
+            if n.value == 0:
+                raise OSError("串口写入 0 字节")
+            total += n.value
+        return total
+
+    def flush(self):
+        pass
+
+    def read(self, size=1):
+        ct = self._ct
+        self._set_timeouts(self.timeout * 1000.0)
+        buf = ct.create_string_buffer(max(1, int(size)))
+        n = ct.wintypes.DWORD(0)
+        if not self._k32.ReadFile(self.h, buf, max(1, int(size)), ct.byref(n), None):
+            err = ct.get_last_error()
+            if err in (0, 995, 997):
+                return b""
+            raise OSError("串口读取失败 (WinError %d)" % err)
+        return buf.raw[:n.value]
+
+    def reset_input_buffer(self):
+        try:
+            self._k32.PurgeComm(self.h, 0x000C)   # PURGE_TXCLEAR | PURGE_RXCLEAR
+        except Exception:
+            pass
+
+    def close(self):
+        if getattr(self, "_closed", True):
+            return
+        self._closed = True
+        try:
+            self._k32.CloseHandle(self.h)
+        except Exception:
+            pass
+
+
+class _PosixSerial:
+    """Minimal POSIX (Linux / macOS) serial backend using termios + select."""
+
+    def __init__(self, port, baud=115200):
+        import termios
+        self._termios = termios
+        self.timeout = 0.05
+        self._closed = False
+        self._fd = os.open(port, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            attrs = termios.tcgetattr(self._fd)
+            iflag, oflag, cflag, lflag, ispeed, ospeed, cc = attrs
+            iflag &= ~(termios.IGNBRK | termios.BRKINT | termios.PARMRK | termios.ISTRIP |
+                       termios.INLCR | termios.IGNCR | termios.ICRNL | termios.IXON |
+                       termios.IXOFF | termios.IXANY)
+            oflag &= ~termios.OPOST
+            lflag &= ~(termios.ECHO | termios.ECHONL | termios.ICANON | termios.ISIG | termios.IEXTEN)
+            cflag &= ~(termios.CSIZE | termios.PARENB | termios.CSTOPB)
+            cflag |= termios.CS8 | termios.CREAD | termios.CLOCAL
+            speed = getattr(termios, "B%d" % int(baud), termios.B115200)
+            cc[termios.VMIN] = 0
+            cc[termios.VTIME] = 0
+            termios.tcsetattr(self._fd, termios.TCSANOW,
+                              [iflag, oflag, cflag, lflag, speed, speed, cc])
+            try:
+                import fcntl
+                fcntl.ioctl(self._fd, termios.TIOCMBIS,
+                            struct.pack("I", termios.TIOCM_DTR | termios.TIOCM_RTS))
+            except Exception:
+                pass
+        except Exception:
+            try:
+                os.close(self._fd)
+            except Exception:
+                pass
+            self._fd = -1
+            self._closed = True
+            raise
+
+    def write(self, data):
+        import select
+        view = memoryview(data)
+        total = 0
+        while total < len(view):
+            try:
+                n = os.write(self._fd, view[total:total + 65536])
+            except BlockingIOError:
+                select.select([], [self._fd], [], 1.0)
+                continue
+            if n <= 0:
+                raise OSError("串口写入失败")
+            total += n
+        return total
+
+    def flush(self):
+        pass
+
+    def read(self, size=1):
+        import select
+        try:
+            r, _, _ = select.select([self._fd], [], [], max(0.0, float(self.timeout)))
+        except Exception:
+            return b""
+        if not r:
+            return b""
+        try:
+            return os.read(self._fd, max(1, int(size)))
+        except (BlockingIOError, InterruptedError):
+            return b""
+        except OSError:
+            return b""
+
+    def reset_input_buffer(self):
+        try:
+            self._termios.tcflush(self._fd, self._termios.TCIFLUSH)
+        except Exception:
+            pass
+
+    def close(self):
+        if getattr(self, "_closed", True):
+            return
+        self._closed = True
+        try:
+            os.close(self._fd)
+        except Exception:
+            pass
+        self._fd = -1
+
+
 class SerialTransport:
     def __init__(self, ser, port_name):
         self.ser = ser
@@ -2550,54 +2795,184 @@ def _find_usb_device():
         return None
 
 
-def _find_serial_port(hint=None):
+def _read_sys(path):
     try:
-        import serial
-        import serial.tools.list_ports
-    except ImportError:
-        raise RescueError(
-            "缺少 pyserial：请先执行  pip install pyserial\n"
-            "（Windows 默认串口模式保留 RNDIS 驱动，不需要额外装 WinUSB 驱动）"
-        )
-    ports = list(serial.tools.list_ports.comports())
+        with open(path, "r") as f:
+            return f.read().strip().lower()
+    except Exception:
+        return ""
+
+
+def _win_serial_candidates():
+    """Scan HKLM\\SYSTEM\\CurrentControlSet\\Enum\\USB for ZTE 19d2:0256 COM ports.
+
+    Returns [(port_name, score, desc)] sorted by score (0 = DL1 mi_00).
+    """
+    out = []
+    seen = set()
+    try:
+        import winreg
+    except Exception:
+        return out
+    try:
+        root = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Enum\USB")
+    except OSError:
+        return out
+    with root:
+        i = 0
+        while True:
+            try:
+                name = winreg.EnumKey(root, i)
+                i += 1
+            except OSError:
+                break
+            low = name.lower()
+            if "vid_19d2" not in low or "pid_0256" not in low:
+                continue
+            has_dl1 = "mi_00" in low
+            has_dl2 = "mi_01" in low
+            if has_dl2 and not has_dl1:
+                continue                      # DL2 (mi_01) is not the download port
+            score = 0 if has_dl1 else 3
+            try:
+                sub = winreg.OpenKey(root, name)
+            except OSError:
+                continue
+            with sub:
+                j = 0
+                while True:
+                    try:
+                        inst = winreg.EnumKey(sub, j)
+                        j += 1
+                    except OSError:
+                        break
+                    port = None
+                    try:
+                        dp = winreg.OpenKey(sub, inst + r"\Device Parameters")
+                        with dp:
+                            port = winreg.QueryValueEx(dp, "PortName")[0]
+                    except OSError:
+                        port = None
+                    if not port:
+                        continue
+                    port = str(port)
+                    if port.upper() in seen:
+                        continue
+                    seen.add(port.upper())
+                    out.append((port, score, "%s\\%s" % (name, inst)))
+    out.sort(key=lambda x: x[1])
+    return out
+
+
+def _win_all_com_ports():
+    ports = []
+    try:
+        import winreg
+        k = winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM")
+        with k:
+            i = 0
+            while True:
+                try:
+                    val, port, _ = winreg.EnumValue(k, i)
+                    i += 1
+                except OSError:
+                    break
+                ports.append((str(port), str(val)))
+    except Exception:
+        pass
+    return ports
+
+
+def _posix_serial_candidates():
+    """Scan /sys/class/tty for USB serial ports; 19d2:0256 interface 00 scores best."""
+    import glob
+    out = []
+    devs = sorted(glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyUSB*"))
+    for dev in devs:
+        score = 5
+        desc = dev
+        name = os.path.basename(dev)
+        real = ""
+        try:
+            real = os.path.realpath("/sys/class/tty/%s/device" % name)
+            parent = os.path.dirname(real)
+            vid = _read_sys(os.path.join(parent, "idVendor"))
+            pid = _read_sys(os.path.join(parent, "idProduct"))
+            bnum = _read_sys(os.path.join(real, "bInterfaceNumber"))
+            if vid and pid:
+                desc = "%s  usb %s:%s if%s" % (dev, vid, pid, bnum or "?")
+                if vid == "%04x" % ZTE_VID and pid == "%04x" % ZTE_PID:
+                    if bnum in ("", "00"):
+                        score = 0
+                    elif bnum == "01":
+                        score = 8          # DL2, avoid
+                    else:
+                        score = 3
+        except Exception:
+            pass
+        out.append((dev, score, desc))
+    out.sort(key=lambda x: x[1])
+    return out
+
+
+def _serial_candidates():
+    if os.name == "nt":
+        return _win_serial_candidates()
+    return _posix_serial_candidates()
+
+
+def _find_serial_port(hint=None):
     if hint:
-        for p in ports:
-            if hint.lower() in (p.device or "").lower():
-                return p.device
-        return None
-
-    debug_ids = ("ch34", "1a86", "cp210", "ftdi")
-    for p in ports:
-        hwid = (p.hwid or "").lower()
-        desc = (p.description or "").lower()
-        itf = (getattr(p, "interface", "") or "").lower()
-        if any(d in desc or d in hwid for d in debug_ids):
-            continue
-        if "dl1" in desc or "dl1" in itf or ("19d2" in hwid and "0256" in hwid and "mi_00" in hwid):
-            return p.device
-
-    for p in ports:
-        hwid = (p.hwid or "").lower()
-        desc = (p.description or "").lower()
-        itf = (getattr(p, "interface", "") or "").lower()
-        if any(d in desc or d in hwid for d in debug_ids):
-            continue
-        if "dl2" in desc or "dl2" in itf or "mi_01" in hwid:
-            continue
-        if "19d2" in hwid and "0256" in hwid:
-            return p.device
+        return hint
+    for port, score, _desc in _serial_candidates():
+        if score <= 3:
+            return port
     return None
 
 
 def _describe_serial_ports():
-    try:
-        import serial.tools.list_ports
-    except ImportError:
-        return "（未安装 pyserial）"
     lines = []
-    for p in serial.tools.list_ports.comports():
-        lines.append("    %s  %s  [%s]" % (p.device, p.description or "", p.hwid or ""))
-    return "\n".join(lines) if lines else "    （系统里没有任何串口）"
+    if os.name == "nt":
+        zte = _win_serial_candidates()
+        if zte:
+            lines.append("    识别到 ZTE 下载口 (VID_19D2&PID_0256):")
+            for port, score, desc in zte:
+                lines.append("      %-8s %s%s" % (port, desc, "   <- DL1" if score == 0 else ""))
+        allp = _win_all_com_ports()
+        if allp:
+            lines.append("    系统所有 COM 口:")
+            for port, val in allp:
+                lines.append("      %-8s %s" % (port, val))
+    else:
+        cands = _posix_serial_candidates()
+        if cands:
+            lines.append("    系统串口:")
+            for port, score, desc in cands:
+                lines.append("      %-14s %s%s" % (port, desc, "   <- DL1" if score == 0 else ""))
+    if not lines:
+        lines.append("    （没有发现任何串口；Windows 请确认设备管理器里出现 'DL1 Interface (COMx)'）")
+    return "\n".join(lines)
+
+
+def _open_serial(port, baud=115200):
+    """Open a serial port. Uses pyserial if installed, otherwise native backend."""
+    try:
+        import serial as _pyserial
+    except Exception:
+        _pyserial = None
+    if _pyserial is not None:
+        try:
+            ser = _pyserial.Serial(port, baud, timeout=0.05, write_timeout=30.0)
+            try:
+                ser.set_buffer_size(rx_size=262144, tx_size=262144)
+            except Exception:
+                pass
+            return ser
+        except Exception:
+            pass
+    if os.name == "nt":
+        return _WinSerial(port, baud)
+    return _PosixSerial(port, baud)
 
 
 def _open_transport(port_hint=None, force_usb_bulk=False):
@@ -2609,19 +2984,11 @@ def _open_transport(port_hint=None, force_usb_bulk=False):
                 return UsbBulkTransport(dev)
             except Exception as e:
                 warn("USB bulk 打开失败 (%s)，改用串口模式" % e)
-        elif not port_hint:
-            pass
 
     port = _find_serial_port(port_hint)
     if port:
         try:
-            import serial
-            ser = serial.Serial(port, 115200, timeout=0.05, write_timeout=30.0)
-            try:
-                ser.set_buffer_size(rx_size=262144, tx_size=262144)
-            except Exception:
-                pass
-            return SerialTransport(ser, port)
+            return SerialTransport(_open_serial(port), port)
         except Exception:
             return None
     return None
@@ -2992,13 +3359,72 @@ def parse_flash_info_mb(text):
     return int(m.group(1)) if m else None
 
 
+def parse_size_str(text):
+    """Parse '3168 KB' / '8 MB' / '0x00488000' / '3244032' -> bytes (or None)."""
+    if text is None:
+        return None
+    if isinstance(text, int):
+        return text
+    t = str(text).strip().lower().replace(",", "")
+    m = re.match(r"^(0x[0-9a-f]+|\d+)\s*(b|kb|kib|k|mb|mib|m)?$", t)
+    if not m:
+        return None
+    try:
+        val = int(m.group(1), 0)
+    except ValueError:
+        try:
+            val = int(m.group(1), 10)
+        except ValueError:
+            return None
+    mult = {"": 1, "b": 1, "k": 1024, "kb": 1024, "kib": 1024,
+            "m": 1024 * 1024, "mb": 1024 * 1024, "mib": 1024 * 1024}[m.group(2) or ""]
+    return val * mult
+
+
+def parse_partition_sizes(parts_json):
+    """Turn /get_partitions JSON into {name: {'offset': int|None, 'size': int|None}}."""
+    out = {}
+    if not isinstance(parts_json, dict):
+        return out
+    for p in parts_json.get("parts") or []:
+        if not isinstance(p, dict) or not p.get("name"):
+            continue
+        name = str(p.get("name")).strip().lower()
+        out[name] = {
+            "offset": parse_size_str(p.get("offset")),
+            "size": parse_size_str(p.get("size")),
+        }
+    return out
+
+
+def open_browser(url):
+    """Open the Web Failsafe URL in the user's default browser (best effort)."""
+    if os.name != "nt" and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        if sys.platform.startswith("linux") and not os.environ.get("BROWSER"):
+            warn("当前没有图形环境，无法自动打开浏览器，请手动访问: %s" % url)
+            return False
+    try:
+        import webbrowser
+        if webbrowser.open(url, new=2):
+            ok("已用默认浏览器打开 %s" % url)
+            return True
+    except Exception as e:
+        warn("自动打开浏览器失败: %s" % e)
+    warn("请手动在浏览器打开: %s" % url)
+    return False
+
+
 def parse_upload_reply(reply):
-    """Reply is '<size> <md5>' (older failsafe builds may return 'fail')."""
+    """Reply is '<size> <digest>' or '<size>' (older failsafe builds may return 'fail').
+
+    NOTE: some uboot_failsafe builds echo a non-standard digest here, so callers
+    must NOT treat the digest as a trustworthy MD5 — use the readback check.
+    """
     txt = (reply or "").strip()
-    m = re.match(r"^(\d+)\s+([0-9a-fA-F]{32})$", txt)
+    m = re.match(r"^(\d+)(?:\s+([0-9a-fA-F]{32}))?$", txt)
     if not m:
         raise RescueError("设备 /upload 返回异常: %r" % txt[:120])
-    return int(m.group(1)), m.group(2).lower()
+    return int(m.group(1)), (m.group(2) or "").lower()
 
 
 # ---------------------------------------------------------------------------
@@ -3007,21 +3433,27 @@ def parse_upload_reply(reply):
 def print_boot_instructions():
     log("")
     log("=" * 70)
-    log("  需要把设备切到 BootROM 下载模式（脚本会一直等待）：")
+    log("  需要把设备切到 BootROM 下载模式（脚本会一直等待，随时可 Ctrl-C 退出）：")
     log("    1. 拔掉 USB、断电池（如有）；")
     log("    2. 用镊子把主板背面 BOOT 与 1.8V 两个焊盘短接并保持；")
     log("    3. 插入 USB 上电，等电脑出现 'DL1 Interface (COMx)'；")
-    log("    4. 松开短接，脚本会自动接管。")
-    log("  若 Windows 没有出现 DL 串口，请先安装 ZTE USB 驱动；")
-    log("  Linux 需要当前用户有串口权限 (dialout 组)，或直接指定 --port /dev/ttyACM0")
+    log("    4. 松开短接，脚本会自动接管，无需其它操作。")
+    log("  Windows 10/11 自带 usbser 驱动，一般不用装任何东西；")
+    log("  若设备管理器里一直没有 DL1 串口，再安装 ZTE USB 驱动或换 USB 口/线重试。")
+    log("  Linux 需要 dialout 组权限，或直接指定 --port /dev/ttyACM0")
     log("=" * 70)
     log("")
 
 
 def do_ramboot(args, web=None):
     """Two-stage RAM boot into uboot_failsafe. Returns True on success."""
+    want_browser = bool(getattr(args, "browser", False))
     if web is not None and web.ping():
         ok("设备已在 Web Failsafe 模式 (%s)，无需重新引导" % args.web_url)
+        if want_browser:
+            open_browser(args.web_url)
+        else:
+            log("    浏览器请手动打开: %s" % args.web_url)
         return True
 
     stage1 = load_stage1(args.stage1)
@@ -3043,6 +3475,10 @@ def do_ramboot(args, web=None):
     while True:
         if wait_total and time.time() - t_start > wait_total:
             fail("等待设备超时 (%s)" % fmt_secs(wait_total))
+            log("    当前串口情况:")
+            log(_describe_serial_ports())
+            log("    仍未出现 DL1 时：检查 BOOT 与 1.8V 是否短接牢靠、USB 线是否支持数据、")
+            log("    或直接指定串口: --port COM22（Linux: --port /dev/ttyACM0）")
             return False
         remain = (wait_total - (time.time() - t_start)) if wait_total else 60.0
         tp = wait_for_device(args.port, args.usb_bulk, max_wait=min(60.0, max(1.0, remain)))
@@ -3104,11 +3540,16 @@ def do_ramboot(args, web=None):
 
     if not getattr(args, "no_wait_web", False):
         w = web or FailsafeWeb(args.web_url)
-        if w.wait(timeout=args.web_wait):
-            ok("Web Failsafe 已在线")
-        else:
+        if not w.wait(timeout=args.web_wait):
             warn("等待 Web 界面超时 (%ds)：检查电脑是否拿到 192.168.72.x 地址" % args.web_wait)
+            log("    当前串口情况:")
+            log(_describe_serial_ports())
             return False
+        ok("Web Failsafe 已在线")
+    if want_browser:
+        open_browser(args.web_url)
+    else:
+        log("    浏览器请手动打开: %s  （自动打开可加 --browser）" % args.web_url)
     return True
 
 
@@ -3227,21 +3668,20 @@ def cmd_flash(args):
     if part == "custom" and not args.target:
         raise RescueError("--part custom 需要同时指定 --target（分区名或十六进制偏移，如 0x00420000）")
 
-    # Local pre-checks (before asking the user to touch hardware)
-    if part == "rootfs" and size > PART_TABLE_8M["rootfs"][1]:
-        raise RescueError(
-            "rootfs 镜像 %s 超过分区大小 %s（3,244,032 B），拒绝刷写"
-            % (fmt_size(size), fmt_size(PART_TABLE_8M["rootfs"][1]))
-        )
-    if part == "full" and size != FLASH_SIZE_8M:
-        raise RescueError(
-            "整片镜像必须是 %s（8MB），当前文件是 %s；如只是 rootfs 请用默认 --part rootfs"
-            % (fmt_size(FLASH_SIZE_8M), fmt_size(size))
-        )
-    if part in ("imagefs", "uboot", "nvrofs", "userdata") and size > PART_TABLE_8M[part][1]:
-        raise RescueError(
-            "%s 镜像 %s 超过分区大小 %s" % (part, fmt_size(size), fmt_size(PART_TABLE_8M[part][1]))
-        )
+    # Local pre-checks (UZ901 8MB layout is only a hint; the device report is authoritative)
+    if part == "full":
+        if size < 1024 * 1024 or size > 64 * 1024 * 1024 or size % 4096 != 0:
+            raise RescueError(
+                "整片镜像大小异常: %s（应为 4~64MB 且为 4096 字节整数倍，UZ901 为 8MB = 8,388,608 B）"
+                % fmt_size(size)
+            )
+        if size != FLASH_SIZE_8M:
+            warn("整片镜像为 %s，不是 UZ901 常见的 8MB；连接后将按设备报告的闪存容量校验" % fmt_size(size))
+    elif part in PART_TABLE_8M:
+        hint_size = PART_TABLE_8M[part][1]
+        if size > hint_size:
+            warn("%s 镜像 %s 超过 UZ901 布局的 %s；连接后以设备分区表为准校验，不匹配会中止"
+                 % (part, fmt_size(size), fmt_size(hint_size)))
 
     log("")
     log("=" * 70)
@@ -3253,15 +3693,16 @@ def cmd_flash(args):
     log("    目标    : %s" % part)
     if part in PART_TABLE_8M:
         off, psz, desc = PART_TABLE_8M[part]
-        log("    分区位置: 0x%08X ~ 0x%08X (%s)  %s" % (off, off + psz, fmt_size(psz), desc))
+        log("    参考位置: 0x%08X ~ 0x%08X (%s)  %s" % (off, off + psz, fmt_size(psz), desc))
+        log("              (UZ901 8MB 布局，仅作参考；实际以设备分区表为准)")
     if part == "custom":
         log("    自定义  : %s" % args.target)
     if part in ("full", "uboot", "nvrofs", "imagefs", "userdata"):
         warn("这是高风险目标：写错会破坏引导/基带/校准数据，请确认镜像来自本机备份！")
     if part == "full":
         warn("整片写入会覆盖 zloader/nvrofs/uboot/imagefs/rootfs/userdata 全部内容！")
-    if part == "rootfs" and size != PART_TABLE_8M["rootfs"][1]:
-        log("    注意    : 镜像未补齐到分区大小 (3,244,032 B)，只写前 %d 字节，属正常" % size)
+    if part == "rootfs" and size < PART_TABLE_8M["rootfs"][1]:
+        log("    注意    : 镜像小于 UZ901 rootfs 分区 (3,244,032 B)，只写前 %d 字节，属正常" % size)
     log("=" * 70)
 
     if not args.yes:
@@ -3276,17 +3717,23 @@ def cmd_flash(args):
     web = ensure_failsafe(args, allow_ramboot=not args.no_ramboot)
     print_device_summary(web)
 
-    # Re-check against what the device actually reports
+    # Re-check against what the device actually reports (authoritative for any ZX297520V3 board)
     try:
         fi = web.flash_info()
         mb = parse_flash_info_mb(fi)
-        if mb and part == "full" and size != mb * 1024 * 1024:
-            raise RescueError(
-                "设备报告闪存 %d MB，整片镜像却是 %s；请提供 %d MB 的完整备份"
-                % (mb, fmt_size(size), mb)
-            )
-        if mb and mb != 8:
-            warn("设备闪存容量为 %d MB（UZ901 通常为 8MB），脚本按实际容量校验" % mb)
+        if mb:
+            flash_bytes = mb * 1024 * 1024
+            if part == "full" and size != flash_bytes:
+                raise RescueError(
+                    "设备报告闪存 %d MB (%s)，整片镜像却是 %s；请提供 %d MB 的完整备份"
+                    % (mb, fmt_size(flash_bytes), fmt_size(size), mb)
+                )
+            if part != "full" and size > flash_bytes:
+                raise RescueError(
+                    "镜像 %s 超过设备闪存总容量 %d MB" % (fmt_size(size), mb)
+                )
+            if mb != 8:
+                warn("设备闪存容量为 %d MB（UZ901 通常为 8MB），脚本按实际容量校验" % mb)
     except RescueError:
         raise
     except Exception:
@@ -3294,12 +3741,22 @@ def cmd_flash(args):
 
     try:
         parts = web.partitions()
-        plist = parts.get("parts") or []
-        names = [p.get("name") for p in plist]
-        if part in ("full", "custom"):
-            pass
-        elif names and part not in names:
-            raise RescueError("设备分区表中没有 '%s'（可用: %s）" % (part, ", ".join(names)))
+        psizes = parse_partition_sizes(parts)
+        if part not in ("full", "custom") and psizes:
+            if part not in psizes:
+                raise RescueError("设备分区表中没有 '%s'（可用: %s）"
+                                  % (part, ", ".join(sorted(psizes))))
+            dsz = psizes[part].get("size")
+            if dsz:
+                if size > dsz:
+                    raise RescueError(
+                        "%s 镜像 %s 超过设备分区大小 %s（设备 /get_partitions 报告）"
+                        % (part, fmt_size(size), fmt_size(dsz))
+                    )
+                hint = _local_part_size(part)
+                if hint and dsz != hint:
+                    log("    设备分区 %s 大小 %s 与 UZ901 布局 (%s) 不同，按设备为准"
+                        % (part, fmt_size(dsz), fmt_size(hint)))
     except RescueError:
         raise
     except Exception:
@@ -3324,9 +3781,13 @@ def cmd_flash(args):
         raise
     if usize != size:
         raise RescueError("设备收到的长度不符: 设备=%d 本地=%d" % (usize, size))
-    if umd5 != md5:
-        raise RescueError("设备端 MD5 不符: 设备=%s 本地=%s（上传可能损坏）" % (umd5, md5))
-    ok("上传完成并校验一致 (%s, md5=%s, %.1fs)" % (fmt_size(usize), umd5, time.time() - t0))
+    if umd5 and umd5 == md5:
+        ok("上传完成，设备回报长度与 MD5 一致 (%s, md5=%s, %.1fs)"
+           % (fmt_size(usize), umd5, time.time() - t0))
+    else:
+        warn("设备回报的摘要与本地 MD5 不一致（部分 uboot_failsafe 的 /upload 回显摘要不可靠），"
+             "已按长度确认上传完整，最终以写入后的回读校验为准")
+        ok("上传完成: 设备已收到 %s (%.1fs)" % (fmt_size(usize), time.time() - t0))
 
     # ---- erase / write ----
     log("")
@@ -3361,6 +3822,168 @@ def cmd_flash(args):
     log("    - 若使用定制 rootfs，SSH: ssh admin@192.168.100.1")
     log("=" * 70)
     return 0
+
+
+# ---------------------------------------------------------------------------
+# Interactive menu (used by the double-click desktop launcher)
+# ---------------------------------------------------------------------------
+MENU_BANNER = r"""
+======================================================================
+  ZX297520V3 / UZ901 一键救砖工具   v%s
+  适用: ZX297520V3 + SPI NOR 闪存（UZ901 V1.6 8MB 已实测；
+        其它同平台设备按设备报告的闪存容量与分区表校验）
+  免安装: 不需要 pip 安装任何组件；Windows 10/11 自带串口驱动
+======================================================================"""
+
+
+def _ask(prompt, default=None):
+    try:
+        s = input(prompt)
+    except EOFError:
+        return None
+    s = s.strip()
+    if s == "" and default is not None:
+        return default
+    return s
+
+
+def _clean_path(s):
+    if s is None:
+        return None
+    s = s.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ('"', "'"):
+        s = s[1:-1]
+    return os.path.expanduser(s)
+
+
+def _default_image_path():
+    for cand in ("rootfs_flash.bin",
+                 os.path.join(os.path.dirname(os.path.abspath(__file__)), "rootfs_flash.bin")):
+        if os.path.isfile(cand):
+            return cand
+    return None
+
+
+def _menu_flash(base_args, part):
+    default_img = _default_image_path()
+    hint = (" [直接回车 = %s]" % default_img) if default_img else ""
+    p = _ask("镜像文件路径（可直接把文件拖进本窗口）%s: " % hint, default=default_img or "")
+    if p is None:
+        return
+    p = _clean_path(p)
+    if not p:
+        warn("未输入镜像路径")
+        return
+    if not os.path.isfile(p):
+        fail("找不到镜像文件: %s" % p)
+        return
+    ns = argparse.Namespace(**vars(base_args))
+    ns.image = p
+    ns.part = part
+    ns.target = None
+    ns.yes = False
+    ns.no_ramboot = False
+    ns.no_verify = False
+    ns.strict_verify = False
+    ns.no_reboot = False
+    ns.backup_before = None
+    if part == "custom":
+        t = _ask("自定义目标（分区名或十六进制偏移，如 0x00420000）: ")
+        if not t:
+            warn("已取消")
+            return
+        ns.target = t.strip()
+    rc = cmd_flash(ns)
+    if rc == 0:
+        ok("操作完成")
+
+
+def _menu_flash_advanced(base_args):
+    log("")
+    log("  目标分区:")
+    log("    a) full      整片 flash（必须与设备闪存容量完全一致，高危）")
+    log("    b) imagefs   内核 + 基带固件 (jffs2)")
+    log("    c) uboot     U-Boot")
+    log("    d) nvrofs    只读 NV 校准 / 配置")
+    log("    e) userdata  用户数据")
+    log("    f) custom    自定义分区名或偏移")
+    log("    0) 返回")
+    c = (_ask("请选择 [a-f/0]: ") or "").lower()
+    part = {"a": "full", "b": "imagefs", "c": "uboot",
+            "d": "nvrofs", "e": "userdata", "f": "custom"}.get(c)
+    if not part:
+        return
+    _menu_flash(base_args, part)
+
+
+def _menu_ramboot(base_args):
+    ns = argparse.Namespace(**vars(base_args))
+    ans = _ask("进入 Web Failsafe 后自动用默认浏览器打开界面? [Y/n] ", default="Y")
+    if ans is None:
+        return
+    ns.browser = ans.strip().lower() not in ("n", "no", "0", "否")
+    if do_ramboot(ns):
+        if not ns.browser:
+            log("")
+            log("  请在浏览器中手动打开: %s" % ns.web_url)
+            log("  （若页面打不开：等 10~20 秒让电脑拿到 192.168.72.x 地址后刷新）")
+
+
+def _menu_backup(base_args):
+    log("")
+    part = _ask("要备份的分区 [full=整片(默认) / rootfs / imagefs / uboot / nvrofs / userdata]: ",
+                default="full")
+    if part is None:
+        return
+    part = (part or "full").strip().lower()
+    out = _ask("保存到文件 [回车=自动命名 %s_backup_<时间>.bin]: " % part, default="")
+    ns = argparse.Namespace(**vars(base_args))
+    ns.part = part
+    ns.output = _clean_path(out) if out else None
+    ns.no_ramboot = False
+    rc = cmd_backup(ns)
+    if rc == 0:
+        ok("操作完成")
+
+
+def cmd_menu(base_args):
+    log(MENU_BANNER % VERSION)
+    while True:
+        log("")
+        log("  1) 刷写 rootfs 镜像（最常用：修复系统 / 换定制系统）")
+        log("  2) 刷写其它分区或整片恢复（高级，高风险）")
+        log("  3) 只进入 Web Failsafe（可选自动 / 手动打开浏览器）")
+        log("  4) 备份设备 flash")
+        log("  5) 查看设备状态")
+        log("  6) 离线自检")
+        log("  0) 退出")
+        c = _ask("请选择 [0-6]: ")
+        if c is None or c == "0":
+            return 0
+        try:
+            if c == "1":
+                _menu_flash(base_args, "rootfs")
+            elif c == "2":
+                _menu_flash_advanced(base_args)
+            elif c == "3":
+                _menu_ramboot(base_args)
+            elif c == "4":
+                _menu_backup(base_args)
+            elif c == "5":
+                cmd_status(base_args)
+            elif c == "6":
+                _self_test()
+            else:
+                warn("无效选择: %s" % c)
+        except KeyboardInterrupt:
+            log("")
+            warn("已中断（Ctrl-C），返回菜单。若设备停在下载模式，重新断电再短接即可。")
+        except RescueError as e:
+            fail(str(e))
+        except urllib.error.URLError as e:
+            fail("网络错误: %s" % e)
+        except Exception as e:
+            fail("出错: %s" % e)
 
 
 # ---------------------------------------------------------------------------
@@ -3447,13 +4070,30 @@ def _self_test():
     do_jump(tp, 0x82000)
     do_joselito(tp, 0x821B9)
 
+    # 3b) parsers / helpers
+    assert parse_flash_info_mb("ZD25LQ64A | ID: 0x5E4017 | Size: 8 MB | ok") == 8
+    assert parse_size_str("3168 KB") == 3168 * 1024
+    assert parse_size_str("8 MB") == 8 * 1024 * 1024
+    assert parse_size_str("0x00488000") == 0x488000
+    assert parse_size_str("3244032") == 3244032
+    ps = parse_partition_sizes({"parts": [
+        {"name": "rootfs", "offset": "0x00488000", "size": "3168 KB"},
+        {"name": "userdata", "offset": "0x007A0000", "size": "384 KB"},
+    ]})
+    assert ps["rootfs"]["size"] == 3244032 and ps["rootfs"]["offset"] == 0x488000
+    assert ps["userdata"]["size"] == 384 * 1024
+    assert isinstance(_describe_serial_ports(), str)
+    _m = md5_hex(b"abc")
+    assert parse_upload_reply("3 " + _m) == (3, _m)
+    assert parse_upload_reply("3") == (3, "")
+
     # 4) local mock failsafe HTTP server
     import http.server
     import socketserver
 
     img = bytes(range(256)) * 40          # 10,240 bytes
     part_size = 16384
-    state = {"upload": None, "phase": {}, "rebooted": False}
+    state = {"upload": None, "phase": {}, "rebooted": False, "bogus_md5": False}
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *a):
@@ -3479,7 +4119,7 @@ def _self_test():
             elif p == "/get_partitions":
                 self._send(json.dumps({
                     "has_ptable": 1,
-                    "parts": [{"name": "rootfs", "offset": "0x00488000", "size": "3168 KB"}],
+                    "parts": [{"name": "rootfs", "offset": "0x00488000", "size": "16 KB"}],
                 }), "application/json")
             elif p == "/get_bootargs":
                 self._send("root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600")
@@ -3522,7 +4162,8 @@ def _self_test():
                 self._send("fail")
                 return
             state["upload"] = img
-            self._send("%d %s" % (len(img), md5_hex(img)))
+            digest = "0123456789abcdef0123456789abcdef" if state.get("bogus_md5") else md5_hex(img)
+            self._send("%d %s" % (len(img), digest))
 
     class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
         daemon_threads = True
@@ -3549,6 +4190,40 @@ def _self_test():
         assert web.verify_readback("rootfs", bytes(bad)) is False
         web.reboot()
         assert state["rebooted"]
+
+        # 4b) end-to-end cmd_flash against the mock device (bogus /upload digest + device-size check)
+        import tempfile
+        fd, img_path = tempfile.mkstemp(suffix="_rootfs.bin")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(img)
+            state["rebooted"] = False
+            state["bogus_md5"] = True
+            ns = argparse.Namespace(
+                image=img_path, part="rootfs", target=None, yes=True,
+                no_ramboot=True, no_verify=False, strict_verify=False,
+                no_reboot=False, backup_before=None,
+                web_url="http://127.0.0.1:%d" % port, web_wait=5,
+                port=None, usb_bulk=False, wait=10,
+                stage1=None, stage2=None, sram=STAGE1_BASE,
+                ddr=STAGE2_BASE_MAINLINE, exploit=True,
+            )
+            assert cmd_flash(ns) == 0
+            assert state["rebooted"]
+            # image larger than the partition reported by the device must be rejected
+            with open(img_path, "wb") as f:
+                f.write(img + b"\x00" * 4096 * 4)   # 26624 B > 16 KB partition
+            state["bogus_md5"] = False
+            try:
+                cmd_flash(ns)
+                raise AssertionError("oversize image should have been rejected")
+            except RescueError:
+                pass
+        finally:
+            try:
+                os.remove(img_path)
+            except OSError:
+                pass
     finally:
         srv.shutdown()
         srv.server_close()
@@ -3557,6 +4232,10 @@ def _self_test():
     p = build_parser()
     a = p.parse_args(["flash", "rootfs_flash.bin", "--part", "rootfs", "--yes"])
     assert a.image == "rootfs_flash.bin" and a.part == "rootfs" and a.yes
+    assert p.parse_args(["ramboot"]).browser is False
+    assert p.parse_args(["ramboot", "--browser"]).browser is True
+    assert p.parse_args(["ramboot", "--no-browser"]).browser is False
+    assert p.parse_args(["menu"]).cmd == "menu"
     ok("self-test passed (v%s)" % VERSION)
     return 0
 
@@ -3566,14 +4245,19 @@ def _self_test():
 # ---------------------------------------------------------------------------
 def build_parser():
     epilog = """\
+适用设备: ZX297520V3 + SPI NOR 闪存（UZ901 V1.6 8MB 已实测；其它同平台设备连接后
+          按设备 /get_flash_info 与 /get_partitions 的回报校验闪存容量和分区大小）
+
 示例:
+  python zx_rescue.py                                        # 交互式菜单（推荐/双击入口）
   python zx_rescue.py flash rootfs_flash.bin                 # 刷 rootfs（自动引导 + 校验 + 重启）
   python zx_rescue.py flash rootfs_flash.bin --no-ramboot    # 设备已在 failsafe 时跳过 RAM 引导
   python zx_rescue.py flash full_8M.bin --part full --yes    # 整片 8MB 恢复（高危）
   python zx_rescue.py flash imagefs.bin --part imagefs       # 刷内核/基带 imagefs
   python zx_rescue.py backup full -o backup_8M.bin           # 备份整片 flash
   python zx_rescue.py backup rootfs -o rootfs_backup.bin     # 只备份 rootfs
-  python zx_rescue.py ramboot                                # 只进 Web Failsafe
+  python zx_rescue.py ramboot --browser                      # 只进 Web Failsafe 并自动开浏览器
+  python zx_rescue.py ramboot --no-browser                   # 只进 Web Failsafe，手动开浏览器
   python zx_rescue.py status                                 # 查看设备状态
   python zx_rescue.py self-test                              # 离线自检
 """
@@ -3602,12 +4286,15 @@ def build_parser():
 
     p = argparse.ArgumentParser(
         prog="zx_rescue.py",
-        description="ZX297520V3 (UZ901/MF920U) 一键救砖/刷机脚本：BootROM -> openloader -> uboot_failsafe -> flash",
+        description="ZX297520V3 (UZ901/MF920U) 一键救砖/刷机脚本：BootROM -> openloader -> uboot_failsafe -> flash（零第三方依赖）",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=epilog,
     )
     p.add_argument("--version", action="version", version="zx_rescue.py " + VERSION)
     sub = p.add_subparsers(dest="cmd")
+
+    sp = sub.add_parser("menu", parents=[common],
+                        help="交互式菜单（双击桌面启动脚本时使用）")
 
     sp = sub.add_parser("flash", parents=[common],
                         help="刷写镜像：自动 RAM 引导 + 上传 + 擦除 + 写入 + 回读校验 + 重启")
@@ -3636,6 +4323,12 @@ def build_parser():
     sp = sub.add_parser("ramboot", parents=[common],
                         help="只做两段式 RAM 引导进入 uboot_failsafe Web 界面")
     sp.add_argument("--no-wait-web", action="store_true", help="载入后不等待 Web 上线")
+    grp = sp.add_mutually_exclusive_group()
+    grp.add_argument("--browser", dest="browser", action="store_true",
+                     help="Web Failsafe 上线后自动用默认浏览器打开界面")
+    grp.add_argument("--no-browser", dest="browser", action="store_false",
+                     help="不自动打开浏览器，只打印地址（默认）")
+    sp.set_defaults(browser=False)
 
     sp = sub.add_parser("status", parents=[common], help="查看 Web Failsafe 状态/闪存/分区/bootargs")
     sp = sub.add_parser("self-test", help="离线自检（无需硬件）")
@@ -3648,9 +4341,17 @@ def main(argv=None):
     parser = build_parser()
     args = parser.parse_args(argv)
     if not args.cmd:
-        parser.print_help()
-        return 0
+        try:
+            interactive = sys.stdin is not None and sys.stdin.isatty()
+        except Exception:
+            interactive = False
+        if not interactive:
+            parser.print_help()
+            return 0
+        args = parser.parse_args(["menu"])
     try:
+        if args.cmd == "menu":
+            return cmd_menu(args)
         if args.cmd == "flash":
             return cmd_flash(args)
         if args.cmd == "backup":

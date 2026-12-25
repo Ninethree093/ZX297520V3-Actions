@@ -1,0 +1,69 @@
+﻿UZ901 / ZX297520V3 一键救砖工具  v1.1.0  使用说明
+=====================================================
+
+一、双击运行
+  1. 双击桌面的「UZ901救砖.bat」打开菜单（黑窗口）。
+  2. 输入数字选择功能，回车：
+       1  刷写 rootfs 镜像（最常用：修复系统 / 换定制系统）
+       2  刷写其它分区或整片恢复（高级，高风险）
+       3  只进入 Web Failsafe（可选自动 / 手动打开浏览器）
+       4  备份设备 flash
+       5  查看设备状态
+       6  离线自检（不接设备也能测）
+       0  退出
+  3. 不需要安装任何 Python 包（pyserial 等都不需要），
+     只要电脑上有 Python 3.8 及以上即可。
+     如果电脑没装 Python，双击后会提示下载地址：
+       https://www.python.org/downloads/windows/
+     （安装时勾选 "Add python.exe to PATH"）
+
+二、适用设备范围
+  · 已实测：UZ901 随身 WiFi 主板 V1.6，芯片 ZX297520V3，
+    8MB SPI NOR 闪存（ZD25LQ64A），32MB 内存，6 个分区。
+  · 兼容：其它 ZX297520V3 + SPI NOR 的 ZTE 设备，只要 BootROM
+    下载协议一致。脚本连上设备后会读取 /get_flash_info 与
+    /get_partitions，按设备实际报告的闪存容量和分区大小校验，
+    不写死 8MB（UZ901 布局只用于本地提示）。
+  · 不适用：NAND / eMMC 闪存版本、其它芯片、zloader 分区（禁止写）。
+
+三、进入下载模式（短接）步骤
+  1. 拆后盖，找到主板背面 4 个调试焊盘：BOOT / TX / 1.8V / RXD；
+  2. 拔掉 USB、断开电池；
+  3. 用镊子把 BOOT 与 1.8V 短接并保持；
+  4. 插入 USB 上电，Windows 设备管理器出现 "DL1 Interface (COMx)" 后松开；
+  5. 脚本会自动识别 DL1 串口并完成后续全部步骤，无需其它操作。
+  Windows 10/11 自带 usbser 驱动，一般插上就能识别；
+  若一直不出现 DL1，再安装 ZTE USB 驱动或换 USB 口 / 线重试。
+
+四、刷 rootfs 的完整流程（菜单 1）
+  选择 1 → 输入镜像路径（可直接把文件拖进黑窗口）→ 看到刷写计划后
+  输入大写 YES → 脚本自动完成：
+    等待 DL1 → 两段式 RAM 引导进 Web Failsafe → 校验设备闪存/分区 →
+    上传镜像 → 擦除 → 写入 → 回读校验 → 重启
+  完成后拔掉 USB 重新插上（冷启动），等待 30~60 秒：
+    - 浏览器访问 http://192.168.100.1/
+    - 定制系统 SSH：ssh admin@192.168.100.1
+
+五、进入 Web Failsafe 后浏览器操作（自动或手动）
+  · 菜单 3 会询问「进入 Web Failsafe 后自动用默认浏览器打开界面? [Y/n]」
+      Y = 引导成功后自动打开 http://192.168.72.1/
+      n = 只打印地址，自己手动在浏览器打开
+  · 命令行等价写法：
+      python zx_rescue.py ramboot --browser      自动打开
+      python zx_rescue.py ramboot --no-browser   手动打开（默认）
+  · 页面打不开时等 10~20 秒，确认电脑网卡已拿到 192.168.72.x 地址再刷新。
+
+六、命令行用法（可选）
+  python zx_rescue.py menu
+  python zx_rescue.py flash rootfs_flash.bin
+  python zx_rescue.py flash full_8M.bin --part full --yes
+  python zx_rescue.py ramboot --browser
+  python zx_rescue.py backup full -o backup_8M.bin
+  python zx_rescue.py status
+  python zx_rescue.py self-test
+
+七、注意事项
+  · 刷机有风险！首次使用请先用菜单 4 备份整片 flash（full）。
+  · 整片 / uboot / nvrofs / imagefs 属高危分区，写错会变砖。
+  · 回读校验失败时不要直接重启，先确认镜像与分区是否匹配。
+  · 详细文档见仓库 docs/flash-and-rescue.md 与 docs/zx-rescue-guide.md。

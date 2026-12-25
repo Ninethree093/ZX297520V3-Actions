@@ -23,7 +23,7 @@
 | **zram swap 真正生效** | 原厂 `/etc/rc` 本来就写了 `mkswap /dev/zram0; swapon /dev/zram0`，但自带 busybox 没编 `swapon` applet → 一直没生效；补一个 21KB 的 `/sbin/swapon` 即可 | `src/swapon.c` |
 | **DNS 去广告** | dnsmasq 10.0 的 `conf-dir` 机制 + AdAway 列表（6538 条，145KB，`addn-hosts`） | `overlay/etc/dnsmasq.conf` + `overlay/etc/uz901/hosts.block` |
 | 启动自愈 | 每次开机恢复用户保存的调频/LED/QoS 设置，确保 dnsmasq 读到自定义规则 | `overlay/usr/sbin/wb-uz901.sh` |
-| **一键救砖脚本** | 单文件 `scripts/zx_rescue.py`：自动等待 BootROM 下载模式 → openloader 两段式 RAM 引导 → uboot_failsafe → 上传/擦除/写入/回读校验/重启；支持整片/分区备份与状态查询 | `scripts/zx_rescue.py` |
+| **一键救砖脚本** | 单文件 `scripts/zx_rescue.py`（零第三方依赖）：交互式菜单 / 命令行；自动等待 BootROM 下载模式 → openloader 两段式 RAM 引导 → uboot_failsafe → 上传/擦除/写入/回读校验/重启；进 Failsafe 后可自动或手动开浏览器；支持整片/分区备份与状态查询；按设备报告校验闪存容量与分区 | `scripts/zx_rescue.py` + `tools/desktop/` |
 
 ---
 
@@ -34,9 +34,11 @@
 ├── .github/workflows/build.yml   # CI：交叉编译小工具 + 校验 overlay（可选组装刷机镜像）
 ├── docs/
 │   ├── flash-and-rescue.md       # 刷机与救砖方法（BootROM 短接 → openloader → uboot_failsafe → RNDIS 刷写）
+│   ├── zx-rescue-guide.md        # 一键救砖脚本使用文档（适用设备范围 / 桌面双击 / 菜单 / 命令行 / FAQ）
 │   ├── kernel-analysis.md        # Step 0：从 imagefs 还原内核、配置推断（无 MODULES / 无 IKCONFIG / 有 zram+swap）
 │   ├── uz901-toolbox.md          # uz901 命令完整用法
 │   └── p2-kernel-evaluation.md   # Step 4：自编内核可行性评估（P2）
+├── tools/desktop/                # 桌面双击入口：UZ901救砖.bat + 使用说明.txt + zx_rescue.py 副本
 ├── overlay/                      # 叠加到原厂 rootfs 的文件（路径与 squashfs 内一致）
 │   ├── etc/dnsmasq.conf
 │   ├── etc/uz901/hosts.block
@@ -83,21 +85,26 @@ MKSQUASHFS=mksquashfs sh scripts/make_image.sh base_rootfs build out
 - 若在仓库 **Settings → Variables** 里配置 `BASE_ROOTFS_URL`（指向你自备的基础 rootfs tar.gz 直链），**`image`** 任务会额外组装并校验 `rootfs_flash.bin`，校验三文件哈希并上传 Artifacts（`rootfs-flash-image`）。
   > 不建议把厂商 rootfs 直接提交到公开仓库；用私有 release/对象存储 + 变量引用更合适。
 
-### 3) 刷机 / 救砖（一键脚本）
+### 3) 刷机 / 救砖（一键脚本，零依赖）
 
 ```sh
-pip install pyserial                       # 串口依赖（Windows 保留 RNDIS 驱动）
-
+# 不需要 pip 安装任何组件：串口直接走系统 API（Windows kernel32 / Linux·macOS termios）
+python scripts/zx_rescue.py                 # 交互式菜单（双击桌面脚本走这里）
 python scripts/zx_rescue.py flash rootfs_flash.bin   # 刷 rootfs：自动等待短接 → RAM 引导 → 上传/擦写/回读校验 → 重启
+python scripts/zx_rescue.py ramboot --browser        # 只进 Web Failsafe 并自动开浏览器（--no-browser 则手动）
 python scripts/zx_rescue.py backup full -o backup_8M.bin   # 先备份整片 8MB
 python scripts/zx_rescue.py status         # 查看 failsafe 状态 / 闪存 / 分区表
 python scripts/zx_rescue.py self-test      # 离线自检（CI 也会跑）
 ```
 
-- 脚本是**单文件**，内嵌 `openloader` + `uboot_failsafe`（SHA256 已固定），可以单独发给别人；
-- 设备已在 Web Failsafe 时加 `--no-ramboot` 跳过短接引导；整片恢复用 `--part full`（镜像必须正好 8,388,608 字节）；
+**桌面双击（Windows）**：把 `tools/desktop/` 里的 `UZ901救砖.bat` 和 `UZ901救砖工具/` 文件夹一起放到桌面，双击 `.bat` 即可打开菜单（自动探测 Python 3.8+；没有 Python 会提示下载地址）。
+
+- 脚本是**单文件**，内嵌 `openloader` + `uboot_failsafe`（SHA256 已固定），可以单独发给别人；只需要 Python 3.8+，无需第三方包；
+- **适用设备范围**：主验证 UZ901 V1.6（ZX297520V3 + 8MB SPI NOR，6 分区）；其它 ZX297520V3 + SPI NOR 设备按设备 `/get_flash_info` 与 `/get_partitions` 回报校验闪存容量和分区大小；不适用 NAND/eMMC 版本、其它 SoC，`zloader` 分区禁止写；
+- 设备已在 Web Failsafe 时加 `--no-ramboot` 跳过短接引导；整片恢复用 `--part full`（镜像必须等于设备报告的闪存容量，UZ901 为 8,388,608 字节）；
 - 刷写前会显示镜像大小/MD5/SHA256 与目标分区，要求输入 `YES` 确认（`--yes` 跳过）；
-- 详细用法、选项与排障见 [`docs/flash-and-rescue.md`](docs/flash-and-rescue.md)。
+- 进入 Web Failsafe 后可选自动开浏览器（`ramboot --browser` 或菜单 3 选 Y）或手动打开 `http://192.168.72.1/`；
+- 详细用法、设备范围、选项与排障见 [`docs/zx-rescue-guide.md`](docs/zx-rescue-guide.md) 与 [`docs/flash-and-rescue.md`](docs/flash-and-rescue.md)。
 
 手工流程与原理仍见 [`docs/flash-and-rescue.md`](docs/flash-and-rescue.md)。要点：
 

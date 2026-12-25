@@ -9,16 +9,48 @@
 
 整个救砖流程（短接进入 BootROM → openloader 两段式 RAM 引导 → uboot_failsafe
 RNDIS Web → 上传 / 擦除 / 写入 / 回读校验 / 重启）已封装成一个**单文件** Python 3
-脚本。把 `scripts/zx_rescue.py` 单独发给别人也能直接用：脚本内嵌了 `openloader` 与
-`uboot_failsafe` 两个开源引导文件（SHA256 见 0.4），不依赖仓库其它文件，离线也能跑。
+脚本，且**零第三方依赖**（串口直接调系统 API：Windows kernel32 / Linux·macOS termios，
+不需要 `pip install pyserial`）。把 `scripts/zx_rescue.py` 单独发给别人也能直接用：
+脚本内嵌了 `openloader` 与 `uboot_failsafe` 两个开源引导文件（SHA256 见 0.4），
+不依赖仓库其它文件，离线也能跑。
+
+> 更完整的使用文档（设备范围、桌面双击、菜单、命令行、FAQ）见
+> [`zx-rescue-guide.md`](zx-rescue-guide.md)。
 
 ### 0.1 准备
 
-- PC：Windows 10/11、Linux 或 macOS，Python 3.8+
-- 串口依赖：`pip install pyserial`
-  （Windows 默认走 DL1 的 CDC 串口，保留 RNDIS 驱动；装好 ZTE USB 驱动即可）
-- 可选：`pip install pyusb` + libusb/WinUSB 驱动，配合 `--usb-bulk` 走原始 USB bulk 端点
+- PC：Windows 10/11、Linux 或 macOS，**Python 3.8+（不需要安装任何 pip 包）**
+- 驱动：Windows 10/11 自带 `usbser` 驱动，DL1 串口一般插上就能识别；老系统才需要装 ZTE USB 驱动
+- 可选：`pip install pyusb` + libusb/WinUSB 驱动，配合 `--usb-bulk` 走原始 USB bulk 端点（一般用不到）
 - 硬件：设备拆后盖，露出背面 `BOOT / TX / 1.8V / RXD` 调试焊盘（见 `img/Debug-Pins-Label.jpg`）
+- 镜像：rootfs 刷机镜像 `rootfs_flash.bin`（3,244,032 B，squashfs + XZ `-Xbcj armthumb`）
+
+### 0.1.1 桌面双击（Windows，推荐给不熟悉命令行的用户）
+
+把仓库 `tools/desktop/` 里的两样东西一起复制到桌面：
+
+```
+桌面/
+├── UZ901救砖.bat          # 双击它
+└── UZ901救砖工具/
+    ├── zx_rescue.py       # 主程序（与 scripts/zx_rescue.py 相同）
+    └── 使用说明.txt
+```
+
+双击 `UZ901救砖.bat` 会打开中文菜单（自动探测 `py -3` / `python` / 常见安装目录 /
+本机 Python，找不到时会提示 Python 下载地址）：
+
+```
+  1) 刷写 rootfs 镜像（最常用：修复系统 / 换定制系统）
+  2) 刷写其它分区或整片恢复（高级，高风险）
+  3) 只进入 Web Failsafe（可选自动 / 手动打开浏览器）
+  4) 备份设备 flash
+  5) 查看设备状态
+  6) 离线自检
+  0) 退出
+```
+
+选 1 → 把镜像文件拖进黑窗口（或输入路径）→ 输入大写 `YES` 确认，后面全自动。
 
 ### 0.2 最常用：刷 rootfs（救半砖 / 换定制系统）
 
@@ -33,9 +65,11 @@ python zx_rescue.py flash rootfs_flash.bin
 3. 自动识别 DL1 串口 → 发 Joselito 漏洞（CVE-2026-40003）绕过 secure boot →
    下载 `openloader` 到 SRAM `0x00082000` → 下载 `uboot_failsafe` 到 DDR `0x21DF0000`；
 4. 等 RNDIS + Web Failsafe 上线；
-5. 上传镜像到设备内存（校验长度与 MD5）→ 分段擦除 → 分段写入；
-6. 通过 `/backup?part=rootfs` 回读，与镜像逐字节比对（`--no-verify` 可跳过）；
-7. 发送 `/reboot`，提示拔掉 USB 再插上冷启动。
+5. 读取设备 `/get_flash_info` 与 `/get_partitions`，按**设备报告**的闪存容量和分区大小校验镜像
+   （UZ901 的 8MB 布局只用于本地提示，不匹配会在擦写前中止）；
+6. 上传镜像到设备内存（校验长度；设备回显的摘要不可靠时以回读校验为准）→ 分段擦除 → 分段写入；
+7. 通过 `/backup?part=rootfs` 回读，与镜像逐字节比对（`--no-verify` 可跳过）；
+8. 发送 `/reboot`，提示拔掉 USB 再插上冷启动。
 
 刷 rootfs 只影响 mtd4；userdata / imagefs / uboot / nvrofs / zloader 都不会动。
 
@@ -43,13 +77,15 @@ python zx_rescue.py flash rootfs_flash.bin
 
 | 命令 | 作用 |
 |---|---|
+| `python zx_rescue.py` / `python zx_rescue.py menu` | 交互式菜单（桌面双击走这里） |
 | `python zx_rescue.py flash rootfs_flash.bin` | 刷 rootfs（默认目标），全自动 |
-| `python zx_rescue.py flash full_8M.bin --part full --yes` | 整片 8MB 恢复（必须正好 8,388,608 字节，高危） |
+| `python zx_rescue.py flash full_8M.bin --part full --yes` | 整片恢复（必须等于设备报告的闪存容量，UZ901 为 8,388,608 字节，高危） |
 | `python zx_rescue.py flash imagefs.bin --part imagefs` | 刷 imagefs（内核 + 基带固件） |
 | `python zx_rescue.py flash uboot.bin --part uboot --yes` | 刷 uboot（高危） |
 | `python zx_rescue.py backup full -o backup_8M.bin` | 整片备份（经 failsafe `/backup` 接口） |
 | `python zx_rescue.py backup rootfs -o rootfs_backup.bin` | 只备份 rootfs |
-| `python zx_rescue.py ramboot` | 只引导进 Web Failsafe，之后可用浏览器操作 |
+| `python zx_rescue.py ramboot --browser` | 只引导进 Web Failsafe，上线后**自动**用默认浏览器打开界面 |
+| `python zx_rescue.py ramboot --no-browser` | 只引导进 Web Failsafe，只打印地址，**手动**用浏览器打开（默认） |
 | `python zx_rescue.py status` | 查看 failsafe 是否在线、闪存型号/容量、分区表、bootargs、memtest |
 | `python zx_rescue.py self-test` | 离线自检（校验内嵌引导文件 + 本地模拟 HTTP 刷写流程，不需要硬件） |
 
@@ -78,14 +114,20 @@ python zx_rescue.py flash rootfs_flash.bin
 
 - **脚本一直等设备 / 找不到 DL1 串口**：确认短接的是 `BOOT` 与 `1.8V`（不是 TX/RXD），
   保持短接再插 USB 上电；Windows 设备管理器应出现 `DL1 Interface (COMx)`，没有就先装
-  `ZTE_USB_Drivers`；Linux 把用户加入 `dialout` 组，或用 `--port` 指定。
+  `ZTE_USB_Drivers` 或换 USB 口/线；脚本超时时会列出当前串口，可用 `--port COM22` 手动指定。
+  Linux 把用户加入 `dialout` 组，或用 `--port /dev/ttyACM0`。
 - **提示 `无法连接 http://192.168.72.1`**：设备还没进 failsafe，或电脑没拿到
   `192.168.72.x` 地址（RNDIS 网卡没驱动 / 被禁用）。可先 `ramboot` 再 `status` 排查。
 - **`ramboot` 成功但 Web 打不开**：等 10~20 秒让 RNDIS/DHCP 就绪；检查是否有别的网卡
-  占用了 `192.168.72.x` 网段。
+  占用了 `192.168.72.x` 网段；或加 `--browser` 让脚本自动开浏览器。
+- **上传后提示“设备回报的摘要与本地 MD5 不一致”**：部分 uboot_failsafe 的 `/upload`
+  回显摘要不是真实 MD5（固件里 hex 表被改过），脚本已改为只按长度确认上传，并依赖
+  写入后的**回读逐字节校验**判断是否刷写成功；不是错误。
 - **刷完设备没反应**：软重启后 USB 不会立即重新枚举，**拔掉 USB 再插上**冷启动，等 30~60 秒。
 - **回读校验失败**：先用 `status` 看设备分区表 / 闪存是否正常；可重刷一次；仍失败时用
   `backup full` 把整片读出来人工比对。
+- **双击 bat 提示没有 Python**：装 Python 3.8+（勾选 Add python.exe to PATH）即可，
+  不需要装任何其它包。
 
 ---
 
