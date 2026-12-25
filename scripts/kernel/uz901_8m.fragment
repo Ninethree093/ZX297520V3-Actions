@@ -338,6 +338,11 @@ CONFIG_USB_SERIAL=y
 # CONFIG_USB_USBNET is not set
 
 # --- zte soc glue ----------------------------------------------------------
+# ddrnet (drivers/net/ddr) is a ZX297510-only AP<->PS DDR netdev: it uses
+# PS_ID / PSBUFFER_MEM_BASE / PSBUFFER_MEM_SIZE which do not exist on the
+# ZX297520V3 (v3 icp.h has no PS_ID; v3 memory.h has no PS buffer region),
+# and the stock UZ901 kernel Image contains no ddrnet strings at all.
+# CONFIG_7510_DDR_AP_NET is not set
 CONFIG_ZX29_WATCHDOG=y
 CONFIG_WATCHDOG=y
 CONFIG_TSC_ZX29=y
