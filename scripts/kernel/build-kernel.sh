@@ -468,6 +468,36 @@ if "zx_bootlog_add" not in s and anchor in s:
     print("patched kernel/printk.c: zx_bootlog_add hook")
 else:
     print("WARN: kernel/printk.c anchor missing or already patched")
+
+# 5) vendor g_serial build fixes: f_serial.c calls the *_ext helpers and
+#    USB_DEBUG(), neither of which is declared for this tree ---------------
+p = os.path.join(src, "drivers/usb/gadget/u_serial.h")
+s = open(p, encoding="latin-1", newline="").read()
+anchor = "void gserial_disconnect(struct gserial *);\n"
+add = ("void gserial_disconnect(struct gserial *);\n"
+       "void gserial_disconnect_ext(struct gserial *);\n"
+       "void gserial_connect_ext(struct gserial *);\n")
+if "gserial_connect_ext" not in s and anchor in s:
+    s = s.replace(anchor, add, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched u_serial.h: gserial_connect_ext/disconnect_ext prototypes")
+else:
+    print("WARN: u_serial.h anchor missing or already patched")
+
+p = os.path.join(src, "drivers/usb/gadget/f_serial.c")
+s = open(p, encoding="latin-1", newline="").read()
+anchor = '#include "gadget_chips.h"\n'
+add = ('#include "gadget_chips.h"\n'
+       '\n'
+       '#ifndef USB_DEBUG\n'
+       '#define USB_DEBUG(fmt, args...)	usb_printk(fmt, ##args)\n'
+       '#endif\n')
+if "#ifndef USB_DEBUG" not in s and anchor in s:
+    s = s.replace(anchor, add, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched f_serial.c: USB_DEBUG fallback")
+else:
+    print("WARN: f_serial.c anchor missing or already patched")
 PYEOF
 fi
 
