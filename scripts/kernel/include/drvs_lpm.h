@@ -15,4 +15,9 @@ typedef enum {
 	LPM_RAT_MAX,
 } LPM_RAT_E;
 
+/* modem-side (cpko.ko) LPM interrupt callbacks, called directly when
+ * USE_CPPS_KO is off; cpko_stub.c provides __weak stubs. */
+void zDrvLpm_IrqDisable(unsigned int rat);
+void zDrvLpm_IrqEnable(unsigned int rat);
+
 #endif /* _DRVS_LPM_H_ */
