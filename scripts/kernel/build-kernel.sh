@@ -182,7 +182,27 @@ if ! grep -q 'IRAM_BASE_ADDR_TPC' "$SRC/arch/arm/mach-zx297520v3/include/mach/io
 EOF
 fi
 
-# 5) drivers/soc/zte/power/zx-pm.c defines psm_record_time_cnt / psm_record_time
+# 5) drivers/watchdog/zx_soft_wdt.c stores reboot-reason/thread-statistic data
+#    at (IRAM1_BASE_ADDR + 0x2800), 0x800 bytes (PSCPU 0x200 + PHYCPU 0x200 +
+#    APCPU 0x400) -- the same layout as v3 memory.h IRAM_BASE_ADDR_LINUX_STATISTIC
+#    (ZX_IRAM0_BASE + 0x4C00).  Alias IRAM1_BASE_ADDR so +0x2800 lands there.
+#    Also provide the v2 PSBUFFER_MEM_BASE/SIZE names for drivers/usb/core/hcd.c;
+#    on v3 there is no PS zero-copy window (vir_addr_ddrnet is 0 in psnet_dev.c,
+#    ddrnet is not built), so the window is empty and hcd falls back to
+#    dma_map_single() as intended.
+if ! grep -q '^#define IRAM1_BASE_ADDR' "$SRC/arch/arm/mach-zx297520v3/include/mach/memory.h"; then
+  cat >> "$SRC/arch/arm/mach-zx297520v3/include/mach/memory.h" <<'EOF'
+
+/* v2 IRAM1_BASE_ADDR used by drivers/watchdog/zx_soft_wdt.c: its
+ * (IRAM1_BASE_ADDR + 0x2800) block is the v3 LINUX_STATISTIC area. */
+#define IRAM1_BASE_ADDR           ((unsigned long)ZX_IRAM0_BASE + 0x2400)
+/* no PS zero-copy buffer window on v3 (see drivers/usb/core/hcd.c) */
+#define PSBUFFER_MEM_BASE         0
+#define PSBUFFER_MEM_SIZE         0
+EOF
+fi
+
+# 6) drivers/soc/zte/power/zx-pm.c defines psm_record_time_cnt / psm_record_time
 #    inside "#ifdef CONFIG_ZX_RAM_CONSOLE", but pm_psm_flag_print() uses them
 #    whenever CONFIG_CPU_IDLE=y -> move the definitions out of the guard.
 #    zx-cpuidle.h also lacks the extern for zx_idle_get_idle_flag() in the
@@ -217,6 +237,18 @@ if "extern int zx_idle_get_idle_flag(void);" not in t:
     t = t.replace(marker, add + marker, 1)
     open(h, "w", encoding="latin-1", newline="").write(t)
     print("patched zx-cpuidle.h: extern zx_idle_get_idle_flag")
+
+# drivers/usb/core/hub.c calls hub_release() from hub_activate() (line ~807)
+# but the static definition sits much later (~line 1367) and the vendor tree
+# dropped the forward declaration -> implicit declaration error.
+p = os.path.join(src, "drivers/usb/core/hub.c")
+s = open(p, "r", encoding="latin-1", newline="").read()
+decl = "static void hub_release(struct kref *kref);\n"
+marker = "static inline int hub_is_superspeed(struct usb_device *hdev)"
+if "hub_release(struct kref *kref);" not in s and marker in s:
+    s = s.replace(marker, decl + "\n" + marker, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched usb/core/hub.c: forward declare hub_release")
 PYEOF
 
 # ---------------------------------------------------------------------------
