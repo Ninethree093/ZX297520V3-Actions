@@ -132,6 +132,7 @@ python scripts/zx_rescue.py self-test      # 离线自检（CI 也会跑）
 
 - [zx297520v3-mainline/linux-3.4](https://github.com/zx297520v3-mainline/linux-3.4)：ZTE 提供给 MF920U 的下游 3.4.110-rt140 内核源码（与本机同源，用于驱动/配置比对）
 - [WifiChan/7520v3-u-boot](https://github.com/WifiChan/7520v3-u-boot)：`uboot_failsafe.bin` 来源
+- [OpenWrt 论坛：Work in Progress Kernel for ZTE zx297520v3](https://forum.openwrt.org/t/work-in-progress-kernel-for-zte-zx297520v3/244707)：主线 6.18/7.4 移植经验、ZSP/LTE 调试、USB 免刷机引导流程（详见 `docs/p2-kernel-build.md` 第 7 节）
 - [rva3/CVE-2026-40003](https://github.com/rva3/CVE-2026-40003) / `zx297520v3-loader`：BootROM secure boot bypass 与两段式 RAM boot 协议
 - [Mio-sha512/uz901-v1.6](https://github.com/Mio-sha512/uz901-v1.6)：UZ901 硬件/恢复文档
 - [AdAway/adaway.github.io](https://github.com/AdAway/adaway.github.io)：去广告 hosts 列表（CC-BY 3.0）

@@ -55,16 +55,46 @@
 
 ## 5. 与 stock 的差异（待真机回归项）
 
-- Image 比 stock 小约 772 KB：关闭了 ddrnet、zx234290-regulator，且 `autostub` 对少量未解析的 modem/cpko 符号用了 weak 桩（返回 0）。
-- 这些 weak 桩在真机上可能导致对应功能（如部分 RPM/AT 回调、LPM 开关）行为与 stock 不同，需要逐项验证：开机、WiFi（AIC8800/hostapd）、4G（PPP/AT/RNDIS）、USB ADB、SSH/Web、`uz901 status`、zram swap、看门狗、温控（`/sys/zx_tsc`）。
+- Image 比 stock 小约 772 KB：关闭了 ddrnet、zx234290-regulator，且 `cpko_stub.c` 里对 **49 个** modem/cpko 符号用了 `__weak` 桩（返回 0）。
+  - stock 内核里能搜到 `zCatAgt`、`zOss_NvItem`、`zpsi` 等字符串，说明原厂把闭源的 `cpko`（协议栈/AT/PSM/NV 业务逻辑）**直接链接进了内核**（`drivers/cpko/cpko_main.c` 只是 `obj-m` 外壳，真正的 blob 不在公开树里）。
+  - 因此本构建的 `zOss_NvItemRead/Write`、`zAti2_Send/Open`、`zUsat_*`、`zDrvLpm_*`、`zPutSkb2Psbuf`、`psm_*` 等全部走 weak 桩：**能开机 ≠ 4G 能用**。WiFi（AIC8800）、USB gadget、SPI NOR、串口/SSH/Web 这些不依赖 cpko 的部分才是有希望工作的部分。
+  - 若目标是 LTE 可用，参考 OpenWrt 社区路线：主线内核 + 自己实现业务逻辑（srsUE）或把原厂 `cpko.ko` 做用户态/内核 shim（见第 7 节）。
+- 需要逐项验证：开机、WiFi（AIC8800/hostapd）、USB ADB/RNDIS、SSH/Web、`uz901 status`、zram swap、看门狗、温控（`/sys/zx_tsc`）。
 
 ## 6. 下一步（真机验证）
 
 1. 整片 8MB 备份 + 单独备份 mtd3（imagefs）已有方案（`zx_rescue.py backup`）。
-2. 先用 RAM 方式验证：由 U-Boot（`uboot_failsafe` 或 openloader 后的 U-Boot 命令行）把 `Image`/`uImage` 载到 `0x20448000` 并 `bootm`，不动 flash；确认能进内核、挂载 rootfs、起 WiFi/4G。
-3. 通过后再小步替换 imagefs 里的 `cpuap_*.lzma`（先备份、保留原分块回滚）。
+2. **先 RAM 引导，不动 flash**（OpenWrt 社区同款流程，见第 7 节）：
+   - 让设备进 USB 下载模式（`19d2:0256 ZTE BootLoader`；短接 DL 引脚，或把 `zloader` 分区第 3 字节改成非 `'Z'`）；
+   - `zx297520v3-loader`（openloader 作 stage1，**带 fastboot 的 mainline U-Boot** 作 stage2，`make ARCH=arm CROSS_COMPILE=arm-none-eabi- zx297520v3_defconfig`）；
+   - `fastboot stage <bootable>`（把 uImage 头 + Image 或 Image 直接下载到 RAM）后 `fastboot oem run:"bootm 0x21000000"`（或对应加载地址）启动；
+   - 串口是 1.8V（TX/GND/RX，靠 USB 口），强烈建议接 UART 看 earlyprintk。
+   - 注意：本仓库 `zx_rescue.py ramboot` 的 stage2 是 `uboot_failsafe.bin`（Web 刷写用），不一定带 fastboot/bootm 命令行，测试自编内核用 mainline U-Boot 更合适。
+3. 确认能进内核、挂载 rootfs 后，再小步替换 imagefs 里的 `cpuap_*.lzma`（先备份、保留原分块回滚）。
 
-## 7. 芯片与社区资料（2026-12-25 检索）
+## 7. 芯片与社区资料
+
+### 7.1 OpenWrt 论坛帖（2026-12-25 用户提供，非常有用）
+
+- 帖子：<https://forum.openwrt.org/t/work-in-progress-kernel-for-zte-zx297520v3/244707>
+  （*Work in Progress Kernel for ZTE zx297520v3*，2025-12-31 → 2026-12-03，13 帖）
+- 关键人物与项目：
+  - **Stefan Dösinger**（`stefandoesinger/zx297520-kernel`，GitLab）：把 ZX297520V3 移植到主线 6.18 → 7.4-rc2，在 D-Link DWR932-M、Tecno TR118、ZTE MF293N 上能启动到 initramfs；WiFi/以太网/NAND/SDIO 大部分可用，**LTE 尚不可用**；计划用 srsUE 重写业务逻辑，或在用户态模拟运行原厂 `cpko.ko`。
+  - **Morris**：在 MF293N（64MB RAM、SPI-NAND、RTL8192E SDIO）上调试 ZSP/LTE，找到了 ZSP 启动崩溃的根因：
+    - `zx297520v3.dtsi` 里 `rpmsg_m0zsp_0..3` 测试节点（base=0x82000000, size=0x20, flags=1，位于 `0x82000678..0x820006c0`）在 M0 未启动时让 ZSP 以为 M0 通道活跃而 early panic；禁用这些节点 / 启动 ZSP 前清零 `0x82000660..0x820006dc` 后，ZSP 通过 PHY 初始化并在 channel 11 发出 32 条 `0xD14C` 启动消息。
+    - DPLL：`topcrm+0x18` 必须是 `0x480c2011`（491.52MHz），主线启动链给的是 `0x48348989`，需在 `zx29_zsp_start()` 释放复位前写回。
+    - LPM clock 列表里 LTE/W 的 WCLK 重复（应为 PCLK）。
+    - channel 40 是 ZTE ramdump 请求通道；LTE 用 channel 10–13（控制 `0xD1xx` 走 ch12、数据走 ch11，再写 doorbell bit13 `0x2000` 于 `0x01302008`），3G 约 31/32；邮箱触发寄存器 `0x01302008/0x0130200c` 是翻转位，状态看 `0x01302030/0x01302034`。
+    - 原厂 `cpko.ko` 负责小区选择/SIM/鉴权/网络接口，ZSP 只做 L1/L2；`evb_cpuphy.bin` 负责 3G/4G 固件（MF293N B02 的 imagefs 里 2,410,772B）。
+  - **加载/启动流程**（@jschwart、@ysfchn）：`zx297520v3-loader`（openloader 作 stage1 + mainline U-Boot 作 stage2，U-Boot 用 `arm-none-eabi-` 编译）→ `fastboot stage bootable`（zImage+DTB 或 uImage）→ `fastboot oem run:"bootz 0x21000000"`；进 USB 下载模式 `19d2:0256`，UART 1.8V；USB boot 模式等待约 5 秒后仍会从 flash 正常启动，可长期开启。
+  - 恢复警告：Stefan 多次把设备卡在启动 U-Boot 阶段，需要拆 NAND 用编程器救回。
+  - 相关仓库：`https://gitlab.com/stefandoesinger/zx297520-kernel/`、`https://github.com/zx297520v3-mainline/u-boot-mainline`、`https://github.com/zx297520v3-mainline/zx297520v3-loader`、`https://github.com/zx297520v3-mainline/openloader`。
+- 对本项目的意义：
+  - 主线路线证明**不改 flash 也能通过 USB 加载自定义内核**，可以先用这条路径验证我们编出的 vendor 3.4 内核；
+  - 明确了 vendor 3.4 自编内核的边界：没有原厂 cpko blob 时 4G/AT 不可用，只能先验证启动/WiFi/USB 等；
+  - 帖子未涉及 TSC、watchdog、PS buffer、PMIC 等我们已处理的点，这些仍是本项目独有的移植工作。
+
+### 7.2 其他公开资料
 
 - 酷安站内搜索 `ZX297520V3` 未能直接打开（`coolapk.com/search?q=...` 返回页面不存在），没有拿到酷安原帖；以下为可交叉验证的公开资料：
   - ZX297520V3（V3T）为**单核** Cortex-A7，V3V 才是双核；芯片内 AP（用户应用处理器）与 CAP/PS（协议栈处理器）分离，Linux 跑在 AP 侧，基带协议栈在 PS 侧 —— 对应源码里的 `ARCH_ZX297520V3_CAP` / `ICP_CHANNEL_PSM` / `zDrvRpMsg_*` 等。
