@@ -309,7 +309,13 @@ CONFIG_RTC_HCTOSYS=y
 CONFIG_RTC_HCTOSYS_DEVICE="rtc0"
 CONFIG_RTC_ZX234290=y
 CONFIG_REGULATOR=y
-CONFIG_REGULATOR_ZX234290=y
+# zx234290-regulator.c in the mainline tree targets a different PMIC header
+# revision: it uses BUCK0_VOL / LDO6_VOL / LDO910_VOL / LDO11_VOL /
+# BUCK01_MODE / LDO91011_MODE and board->regulator_pdata, none of which exist
+# in include/linux/mfd/zx234290.h, and the v3 board file supplies no
+# regulator_pdata at all.  Nothing on UZ901 consumes these supplies (rails are
+# left as set up by the bootloader/modem), so skip the regulator driver.
+# CONFIG_REGULATOR_ZX234290 is not set
 CONFIG_ZX234290_ADC=y
 CONFIG_INPUT=y
 CONFIG_INPUT_EVDEV=y
