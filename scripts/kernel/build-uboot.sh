@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# build-uboot.sh - build mainline U-Boot for ZX297520V3 as a RAM-boot test stage2
+#
+# Purpose: boot our self-built vendor 3.4 kernel on a UZ901 WITHOUT touching
+# flash.  The U-Boot binary is loaded into DDR by openloader (stage1) via the
+# USB BootROM download protocol (see scripts/zx_rescue.py ramboot --stage2),
+# then exposes a CDC-ACM console on USB (Windows usbser.sys, no driver needed).
+# Over that console we send the kernel with `loady` (ymodem) and run `bootm`.
+#
+# UZ901 specifics vs upstream zx297520v3_defconfig (written for 128MB MF920U):
+#   * CONFIG_TEXT_BASE 0x27EF0000 -> 0x21DF0000 (top of 32MB DDR, same as the
+#     proven uboot_failsafe stage2 address used by zx_rescue.py)
+#   * DTS memory 0x8000000 (128MB) -> 0x2000000 (32MB), so relocation/LMB stay
+#     inside the UZ901's 32MB DDR
+#   * console on USB ACM (stdin/stdout/stderr=usbacm) + CONFIG_CONSOLE_MUX,
+#     CMD_LOADB (provides loady/ymodem)
+#   * ATAG boot support (vendor 3.4 kernel is pre-DT: MACHINE_START, atag_offset
+#     0x100): SUPPORT_PASSING_ATAGS + SETUP_MEMORY_TAGS + CMDLINE_TAG, machid
+#     7523 (MACH_TYPE_ZX297520V3) and stock bootargs in the default env
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+OUT="${OUT:-$PWD/out-uboot}"
+WORK="${WORK:-$PWD/uboot-work}"
+SRC_URL="${SRC_URL:-https://github.com/zx297520v3-mainline/u-boot-mainline.git}"
+TEXT_BASE="${TEXT_BASE:-0x21DF0000}"
+RAM_SIZE="${RAM_SIZE:-0x2000000}"
+CROSS="${CROSS:-arm-none-eabi-}"
+
+mkdir -p "$OUT" "$WORK"
+if [ ! -d "$WORK/src/.git" ]; then
+  echo "== cloning $SRC_URL"
+  rm -rf "$WORK/src"
+  git clone --depth 1 "$SRC_URL" "$WORK/src"
+fi
+SRC="$WORK/src"
+echo "== u-boot source: $(git -C "$SRC" log -1 --format='%h %cs %s' 2>/dev/null || echo unknown)"
+
+echo "== patching defconfig / dts / board / env"
+python3 - "$SRC" "$TEXT_BASE" "$RAM_SIZE" <<'PYEOF'
+import os
+import re
+import sys
+
+src, text_base, ram_size = sys.argv[1], sys.argv[2], sys.argv[3]
+
+# 1) defconfig -------------------------------------------------------------
+p = os.path.join(src, "configs/zx297520v3_defconfig")
+s = open(p, "r", encoding="utf-8").read()
+s = re.sub(r"^CONFIG_TEXT_BASE=.*$", "CONFIG_TEXT_BASE=" + text_base, s, flags=re.M)
+s = re.sub(r"^CONFIG_BOOTDELAY=.*$", "CONFIG_BOOTDELAY=0", s, flags=re.M)
+s = s.replace("# CONFIG_SETUP_MEMORY_TAGS is not set\n", "")
+add = []
+for sym in [
+    "CONFIG_SUPPORT_PASSING_ATAGS=y",
+    "CONFIG_SETUP_MEMORY_TAGS=y",
+    "CONFIG_CMDLINE_TAG=y",
+    "CONFIG_CONSOLE_MUX=y",
+    "CONFIG_CMD_LOADB=y",
+]:
+    if not re.search(r"^" + re.escape(sym.split("=")[0]) + r"=", s, flags=re.M):
+        add.append(sym)
+if add:
+    s = s.rstrip("\n") + "\n" + "\n".join(add) + "\n"
+open(p, "w", encoding="utf-8", newline="").write(s)
+print("patched defconfig: TEXT_BASE=%s (+%d options)" % (text_base, len(add)))
+
+# 2) DTS memory size -------------------------------------------------------
+p = os.path.join(src, "arch/arm/dts/zx297520v3.dtsi")
+s = open(p, "r", encoding="utf-8").read()
+s2 = re.sub(r"(memory\s*\{[^}]*?reg\s*=\s*<0x20000000\s+)0x[0-9a-fA-F]+(>\s*;)",
+            lambda m: m.group(1) + ram_size + m.group(2), s, count=1, flags=re.S)
+if s2 != s:
+    open(p, "w", encoding="utf-8", newline="").write(s2)
+    print("patched dts memory -> %s" % ram_size)
+else:
+    print("WARN: dts memory node not patched")
+
+# 3) board: bi_arch_number = 7523 (MACH_TYPE_ZX297520V3) --------------------
+p = os.path.join(src, "board/zx/zx297520v3/zx297520v3.c")
+s = open(p, "r", encoding="utf-8").read()
+if "bi_arch_number" not in s:
+    if "#include <asm/global_data.h>" not in s:
+        s = s.replace("#include <dm.h>\n",
+                      "#include <dm.h>\n#include <asm/global_data.h>\n#include <asm/u-boot.h>\n", 1)
+    marker = "\tstruct clk clk = { .id = ZX297520_CPU_WCLK, .dev = clk_dev };\n"
+    if marker in s:
+        s = s.replace(marker,
+                      "\t/* vendor 3.4 kernel is ATAG based: MACH_TYPE_ZX297520V3 = 7523 */\n"
+                      "\tgd->bd->bi_arch_number = 7523;\n\n" + marker, 1)
+        open(p, "w", encoding="utf-8", newline="").write(s)
+        print("patched board: bi_arch_number = 7523")
+    else:
+        print("WARN: board marker not found, machid env will still be used")
+else:
+    print("board already patched")
+
+# 4) default env -----------------------------------------------------------
+bootargs = ("root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600 "
+            "no_console_suspend mtdparts=spi-nor-dt:32k@0x0(zloader),"
+            "224k@0x8000(nvrofs),160k@0x40000(uboot),4224k@0x68000(imagefs),"
+            "3168k@0x488000(rootfs),384k@0x7a0000(userdata) "
+            "boot_reason=0 system=normal")
+env = os.path.join(src, "board/zx/zx297520v3/zx297520v3.env")
+open(env, "w", encoding="utf-8", newline="\n").write(
+    "bootdelay=0\n"
+    "bootcmd=echo U-Boot ready for RAM boot\n"
+    "stdin=usbacm\n"
+    "stdout=usbacm\n"
+    "stderr=usbacm\n"
+    "machid=0x1d63\n"
+    "bootargs=" + bootargs + "\n"
+)
+print("patched env: usbacm console, machid=0x1d63, stock bootargs")
+PYEOF
+
+cd "$SRC"
+echo "== configuring"
+make ARCH=arm CROSS_COMPILE="$CROSS" zx297520v3_defconfig > "$OUT/defconfig.log" 2>&1
+grep -E '^CONFIG_(TEXT_BASE|USB_FUNCTION_ACM|CONSOLE_MUX|SUPPORT_PASSING_ATAGS|SETUP_MEMORY_TAGS|CMDLINE_TAG|CMD_LOADB|CMD_TFTPBOOT|USB_ETHER|USB_ETH_RNDIS)=' .config | tee "$OUT/config-check.txt"
+
+echo "== building"
+make ARCH=arm CROSS_COMPILE="$CROSS" -j"$(nproc)" > "$OUT/build.log" 2>&1 || {
+  echo "ERROR: u-boot build failed" >&2
+  tail -60 "$OUT/build.log" >&2
+  exit 1
+}
+
+cp u-boot.bin u-boot.map .config "$OUT/"
+{
+  echo "source         : $(git log -1 --format='%h %cs %s' 2>/dev/null || echo unknown)"
+  echo "TEXT_BASE      : $TEXT_BASE"
+  echo "RAM_SIZE       : $RAM_SIZE"
+  echo "compiler       : $(${CROSS}gcc --version | head -1)"
+  echo "u-boot.bin size: $(stat -c %s u-boot.bin) bytes"
+  echo "u-boot.bin sha256: $(sha256sum u-boot.bin | cut -d' ' -f1)"
+  echo "_start         : $(grep -E '^[0-9a-f]+ +T +_start$' u-boot.map | head -1)"
+  echo "__bss_end      : $(grep -E '__bss_end' u-boot.map | tail -1)"
+} > "$OUT/provenance.txt"
+cat "$OUT/provenance.txt"
+ls -l "$OUT/u-boot.bin"

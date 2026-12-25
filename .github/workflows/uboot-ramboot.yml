@@ -1,0 +1,36 @@
+name: uboot-ramboot
+
+# Manually triggered: builds a UZ901-safe mainline U-Boot (32MB RAM,
+# TEXT_BASE 0x21DF0000, USB ACM console + loady, ATAG boot) used as the
+# stage2 for RAM-booting the self-built vendor 3.4 kernel without touching
+# flash.  See scripts/kernel/build-uboot.sh and docs/p2-kernel-build.md.
+
+on:
+  workflow_dispatch:
+
+jobs:
+  uboot:
+    name: 构建 U-Boot RAM 引导测试版（ZX297520V3 / 32MB / USB ACM）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 ARM 裸机工具链
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-none-eabi binutils-arm-none-eabi bison flex libssl-dev python3-pyelftools
+
+      - name: 构建 U-Boot
+        env:
+          OUT: ${{ github.workspace }}/out-uboot
+          WORK: ${{ github.workspace }}/uboot-work
+        run: bash scripts/kernel/build-uboot.sh
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uz901-uboot-ramboot
+          path: out-uboot/
+          if-no-files-found: error
