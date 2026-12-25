@@ -37,7 +37,8 @@
 │   ├── zx-rescue-guide.md        # 一键救砖脚本使用文档（适用设备范围 / 桌面双击 / 菜单 / 命令行 / FAQ）
 │   ├── kernel-analysis.md        # Step 0：从 imagefs 还原内核、配置推断（无 MODULES / 无 IKCONFIG / 有 zram+swap）
 │   ├── uz901-toolbox.md          # uz901 命令完整用法
-│   └── p2-kernel-evaluation.md   # Step 4：自编内核可行性评估（P2）
+│   ├── p2-kernel-evaluation.md   # Step 4：自编内核可行性评估（P2）
+│   └── p2-kernel-build.md        # Step 4：P2 自编内核构建记录（2026-12-25 已打通编译+打包）
 ├── tools/desktop/                # 桌面双击入口：UZ901救砖.bat + 使用说明.txt + zx_rescue.py 副本
 ├── overlay/                      # 叠加到原厂 rootfs 的文件（路径与 squashfs 内一致）
 │   ├── etc/dnsmasq.conf

@@ -2,6 +2,10 @@
 
 > 结论：**技术上可行但成本和风险都高，目前没有必须自编内核才能实现的需求，建议暂不做。**
 > 如果将来确实需要（如内核级透明代理、fuse、ext4、可加载模块），按本文的最小验证路线推进。
+>
+> **2026-12-25 更新**：第 3 节的“编译 + 打包”已打通，GitHub Actions 的 kernel job 能稳定产出
+> Image + uImage + 20 个 LZMA 分块（总计 1,892,067B，远低于 2,991,239B 的 stock 预算），
+> 详见 `docs/p2-kernel-build.md`。仍**未做真机启动验证**，风险与收益判断不变。
 
 ---
 
@@ -72,8 +76,8 @@ Step 0 已确认本机内核（3.4.110-rt140）是**全内建、无 MODULES** �
 1. **备份**：整片 8MB（已有）+ 单独备份 mtd3(imagefs) 4,224KB 原始内容 + 当前 `cpuap_*.lzma` 分块。
 2. **搭工具链**：Buildroot 2015.08.1 生成 `arm-buildroot-linux-uclibcgnueabi`（软浮点）gcc 4.9.x，或同代 Bootlin 工具链。
 3. **重建配置**：以 `zx297510ufi_defconfig` 为底，按 `kernel-analysis.md` 2.3 的实测清单逐项打开/关闭；先只求“同配置复现”：
-   - 编译出 Image，对比体积（应接近 5,788,340B）；
-   - 打包成 uImage + LZMA 分块，确认总大小 ≤ 2.99MB。
+   - 编译出 Image，对比体积（应接近 5,788,340B）；✅ 已完成：`scripts/kernel/build-kernel.sh` + `uz901_8m.fragment`，产物 5,016,804B（见 `p2-kernel-build.md`）
+   - 打包成 uImage + LZMA 分块，确认总大小 ≤ 2.99MB。✅ 已完成：20 块共 1,892,067B
 4. **只读验证**：确认新内核的 uImage CRC 正确、能通过现有 `openloader/uboot_failsafe` 加载（failsafe 本身是 U-Boot，可先验证 `bootm` 能否引导 RAM 中的测试内核，不动 flash）。
 5. **小步替换**：在确认第 4 步可行后，才考虑改 imagefs（先备份、一次只改内核、保留原分块可回滚）。
 6. **逐项回归**：开机、WiFi（hostapd nl80211 ax）、4G（PPP/AT）、USB RNDIS/ADB、Web 后台、SSH、`uz901 status`、`/proc/swaps`。
