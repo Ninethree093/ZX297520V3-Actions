@@ -287,7 +287,7 @@ static char zx_bootlog_ring[ZX_BOOTLOG_SIZE];
 static unsigned int zx_bootlog_head;	/* total bytes ever added */
 static unsigned int zx_bootlog_tail;	/* oldest byte still kept */
 static unsigned int zx_bootlog_sent;	/* bytes already handed to USB */
-static DEFINE_SPINLOCK(zx_bootlog_lock);
+static DEFINE_RAW_SPINLOCK(zx_bootlog_lock);
 
 extern int zx_gs_console_room(void);
 extern int zx_gs_console_write(const char *buf, int count);
@@ -303,7 +303,7 @@ void zx_bootlog_add(const char *s, unsigned int n)
 		s += n - ZX_BOOTLOG_SIZE;
 		n = ZX_BOOTLOG_SIZE;
 	}
-	spin_lock_irqsave(&zx_bootlog_lock, flags);
+	raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 	pos = zx_bootlog_head % ZX_BOOTLOG_SIZE;
 	first = ZX_BOOTLOG_SIZE - pos;
 	if (first > n)
@@ -314,7 +314,7 @@ void zx_bootlog_add(const char *s, unsigned int n)
 	zx_bootlog_head += n;
 	if (zx_bootlog_head - zx_bootlog_tail > ZX_BOOTLOG_SIZE)
 		zx_bootlog_tail = zx_bootlog_head - ZX_BOOTLOG_SIZE;
-	spin_unlock_irqrestore(&zx_bootlog_lock, flags);
+	raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
 }
 
 static void zx_bootlog_copyout(unsigned int pos, char *dst, unsigned int n)
@@ -337,7 +337,7 @@ static int zx_bootlog_thread(void *arg)
 	int w;
 
 	while (!kthread_should_stop()) {
-		spin_lock_irqsave(&zx_bootlog_lock, flags);
+		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 		if (zx_bootlog_sent < zx_bootlog_tail)
 			zx_bootlog_sent = zx_bootlog_tail;
 		pos = zx_bootlog_sent;
@@ -346,7 +346,7 @@ static int zx_bootlog_thread(void *arg)
 			n = sizeof(tmp);
 		if (n)
 			zx_bootlog_copyout(pos, tmp, n);
-		spin_unlock_irqrestore(&zx_bootlog_lock, flags);
+		raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
 
 		if (!n) {
 			msleep(50);
@@ -358,10 +358,10 @@ static int zx_bootlog_thread(void *arg)
 		}
 		w = zx_gs_console_write(tmp, (int)n);
 		if (w > 0) {
-			spin_lock_irqsave(&zx_bootlog_lock, flags);
+			raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 			if (zx_bootlog_sent < pos + (unsigned int)w)
 				zx_bootlog_sent = pos + (unsigned int)w;
-			spin_unlock_irqrestore(&zx_bootlog_lock, flags);
+			raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
 		} else {
 			msleep(50);
 		}
@@ -384,16 +384,185 @@ p = os.path.join(src, "drivers/usb/gadget/zx_bootlog.c")
 open(p, "w", encoding="utf-8", newline="\n").write(bootlog_c)
 print("wrote drivers/usb/gadget/zx_bootlog.c")
 
+# 1b) new file: drivers/usb/gadget/zx_dbg_acm.c -----------------------------
+#     The vendor gadget/Makefile links g_android.o unconditionally and
+#     android.c #includes composite.c/u_serial.c/f_acm.c into that single
+#     object, so stock g_serial.o cannot be linked next to it (duplicate
+#     symbols).  Instead register a plain CDC-ACM gadget (0525:a4a7) from
+#     this small file, reusing the symbols android.o already exports, and
+#     disable android.c's own module_init() (single composite per UDC).
+dbg_acm_c = r'''/*
+ * zx_dbg_acm.c - minimal CDC-ACM gadget for the RAM-boot debug console.
+ * Reuses composite/u_serial/f_acm code compiled into android.o.
+ */
+#include <linux/kernel.h>
+#include <linux/module.h>
+#include <linux/utsname.h>
+#include <linux/usb/composite.h>
+
+#include "u_serial.h"
+#include "gadget_chips.h"
+
+#define ZX_GS_VENDOR_ID		0x0525	/* NetChip */
+#define ZX_GS_CDC_PRODUCT_ID	0xa4a7	/* Linux-USB Serial Gadget as CDC-ACM */
+#define ZX_GS_VERSION_NUM	0x2400
+
+#define ZX_STRING_MANUFACTURER_IDX	0
+#define ZX_STRING_PRODUCT_IDX		1
+#define ZX_STRING_DESCRIPTION_IDX	2
+
+static char zx_manufacturer[50];
+
+static struct usb_string zx_strings_dev[] = {
+	[ZX_STRING_MANUFACTURER_IDX].s = zx_manufacturer,
+	[ZX_STRING_PRODUCT_IDX].s = "Gadget Serial v2.4",
+	[ZX_STRING_DESCRIPTION_IDX].s = "CDC ACM config",
+	{  }
+};
+
+static struct usb_gadget_strings zx_stringtab_dev = {
+	.language = 0x0409,
+	.strings = zx_strings_dev,
+};
+
+static struct usb_gadget_strings *zx_dev_strings[] = {
+	&zx_stringtab_dev,
+	NULL,
+};
+
+static struct usb_device_descriptor zx_device_desc = {
+	.bLength = USB_DT_DEVICE_SIZE,
+	.bDescriptorType = USB_DT_DEVICE,
+	.bcdUSB = cpu_to_le16(0x0200),
+	.bDeviceClass = USB_CLASS_COMM,
+	.bDeviceSubClass = 0,
+	.bDeviceProtocol = 0,
+	.idVendor = cpu_to_le16(ZX_GS_VENDOR_ID),
+	.idProduct = cpu_to_le16(ZX_GS_CDC_PRODUCT_ID),
+	.bcdDevice = cpu_to_le16(ZX_GS_VERSION_NUM | 0x0099),
+	.bNumConfigurations = 1,
+};
+
+static int __init zx_serial_bind_config(struct usb_configuration *c)
+{
+	return acm_bind_config(c, 0);
+}
+
+static struct usb_gadget *zx_gadget;
+
+static struct usb_configuration zx_serial_config = {
+	.label = "CDC ACM config",
+	.bConfigurationValue = 2,
+	.bmAttributes = USB_CONFIG_ATT_SELFPOWER,
+};
+
+static int __init zx_acm_bind(struct usb_composite_dev *cdev)
+{
+	int status;
+
+	zx_gadget = cdev->gadget;
+	status = gserial_setup(cdev->gadget, 1);
+	if (status < 0)
+		return status;
+
+	snprintf(zx_manufacturer, sizeof zx_manufacturer, "%s %s with %s",
+		 init_utsname()->sysname, init_utsname()->release,
+		 cdev->gadget->name);
+
+	status = usb_string_id(cdev);
+	if (status < 0)
+		goto fail;
+	zx_strings_dev[ZX_STRING_MANUFACTURER_IDX].id = status;
+	zx_device_desc.iManufacturer = status;
+
+	status = usb_string_id(cdev);
+	if (status < 0)
+		goto fail;
+	zx_strings_dev[ZX_STRING_PRODUCT_IDX].id = status;
+	zx_device_desc.iProduct = status;
+
+	status = usb_string_id(cdev);
+	if (status < 0)
+		goto fail;
+	zx_strings_dev[ZX_STRING_DESCRIPTION_IDX].id = status;
+	zx_serial_config.iConfiguration = status;
+
+	if (gadget_is_otg(cdev->gadget))
+		zx_serial_config.bmAttributes |= USB_CONFIG_ATT_WAKEUP;
+
+	status = usb_add_config(cdev, &zx_serial_config,
+				zx_serial_bind_config);
+	if (status < 0)
+		goto fail;
+
+	pr_info("zx_dbg_acm: CDC-ACM gadget bound (%04x:%04x)\n",
+		ZX_GS_VENDOR_ID, ZX_GS_CDC_PRODUCT_ID);
+	return 0;
+
+fail:
+	gserial_cleanup();
+	return status;
+}
+
+static struct usb_composite_driver zx_acm_driver = {
+	.name = "g_serial",
+	.dev = &zx_device_desc,
+	.strings = zx_dev_strings,
+	.max_speed = USB_SPEED_HIGH,
+};
+
+static int __init zx_acm_init(void)
+{
+	int ret;
+
+	ret = usb_composite_probe(&zx_acm_driver, zx_acm_bind);
+	if (ret) {
+		pr_err("zx_dbg_acm: usb_composite_probe failed: %d\n", ret);
+		return ret;
+	}
+	/* vendor udc-core leaves usb_gadget_connect() to the gadget driver
+	 * (android.c does it in android_enable()); without this pullup the
+	 * host never sees the device.
+	 */
+	if (zx_gadget) {
+		ret = usb_gadget_connect(zx_gadget);
+		pr_info("zx_dbg_acm: usb_gadget_connect -> %d\n", ret);
+	}
+	return 0;
+}
+module_init(zx_acm_init);
+'''
+p = os.path.join(src, "drivers/usb/gadget/zx_dbg_acm.c")
+open(p, "w", encoding="utf-8", newline="\n").write(dbg_acm_c)
+print("wrote drivers/usb/gadget/zx_dbg_acm.c")
+
 # 2) drivers/usb/gadget/Makefile --------------------------------------------
 p = os.path.join(src, "drivers/usb/gadget/Makefile")
 s = open(p, encoding="latin-1", newline="").read()
-anchor = "obj-$(CONFIG_USB_G_SERIAL)\t+= g_serial.o\n"
-if "zx_bootlog.o" not in s and anchor in s:
-    s = s.replace(anchor, anchor + "obj-$(CONFIG_USB_G_SERIAL)\t+= zx_bootlog.o\n", 1)
+anchor = "obj-y\t+= g_android.o\n"
+add = ("obj-y\t+= g_android.o\n"
+       "obj-y\t+= zx_bootlog.o\n"
+       "obj-y\t+= zx_dbg_acm.o\n")
+if "zx_dbg_acm.o" not in s and anchor in s:
+    s = s.replace(anchor, add, 1)
     open(p, "w", encoding="latin-1", newline="").write(s)
-    print("patched gadget/Makefile: zx_bootlog.o")
+    print("patched gadget/Makefile: zx_bootlog.o + zx_dbg_acm.o")
 else:
     print("WARN: gadget/Makefile anchor missing or already patched")
+
+# 2b) android.c: keep its symbols but do not let it claim the UDC ------------
+p = os.path.join(src, "drivers/usb/gadget/android.c")
+s = open(p, encoding="latin-1", newline="").read()
+anchor = "static int __init init(void)\n{\n"
+add = ("static int __init init(void)\n{\n"
+       "\t/* zx_bootlog debug build: leave the UDC to zx_dbg_acm (CDC-ACM) */\n"
+       "\treturn -ENODEV;\n")
+if "leave the UDC to zx_dbg_acm" not in s and anchor in s:
+    s = s.replace(anchor, add, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched android.c: module_init disabled")
+else:
+    print("WARN: android.c anchor missing or already patched")
 
 # 3) drivers/usb/gadget/u_serial.c: expose port 0 to the log streamer --------
 p = os.path.join(src, "drivers/usb/gadget/u_serial.c")
@@ -456,7 +625,7 @@ else:
 p = os.path.join(src, "kernel/printk.c")
 s = open(p, encoding="latin-1", newline="").read()
 anchor = "#ifdef\tCONFIG_DEBUG_LL\n\tprintascii(printk_buf);\n#endif\n"
-hook = ("\n#ifdef CONFIG_USB_G_SERIAL\n"
+hook = ("\n#ifdef CONFIG_USB_GADGET\n"
         "\t{\n"
         "\t\textern void zx_bootlog_add(const char *s, unsigned int n);\n"
         "\t\tzx_bootlog_add(printk_buf, (unsigned int)printed_len);\n"
@@ -513,7 +682,7 @@ if [ "${DEBUG_USB_CONSOLE:-0}" = "1" ]; then
 fi
 yes "" | make ARCH=arm oldconfig > "$OUT/oldconfig.log" 2>&1 || true
 cp .config "$OUT/config"
-grep -E '^CONFIG_(ARCH_ZX297520V3|PREEMPT_RT_FULL|SWAP|MIN_8M_VERSION|MODULES|USB_G_SERIAL|USB_GADGET_NONE|USB_NONE)=' .config || true
+grep -E '^CONFIG_(ARCH_ZX297520V3|PREEMPT_RT_FULL|SWAP|MIN_8M_VERSION|MODULES|USB_G_SERIAL|USB_GADGET|USB_GADGET_NONE|USB_NONE)=' .config || true
 if ! grep -q '^CONFIG_ARCH_ZX297520V3=y' .config; then
   echo "ERROR: ARCH_ZX297520V3 not selected after merge" >&2
   exit 1
