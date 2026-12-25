@@ -36,4 +36,20 @@ typedef int (*ZUSAT_SENDATCMDTOACCESSCHANNEL_FUNC)(UINT8 *data, UINT16 dataLen);
 #define ZATI2_ERROR     1
 #endif
 
+/*
+ * Modem-side (cpko.ko) entry points.  psnet_io.c and at_io.c call them
+ * directly in the non-USE_CPPS_KO build, but the mainline tree has no
+ * prototype outside struct cpps_callbacks.  The real implementations come
+ * from cpko.ko; cpko_stub.c provides __weak stubs so the AP kernel links.
+ * Signatures follow the cpps_callbacks members in include/linux/module.h.
+ */
+int zAti2_Send(unsigned char ch_id, unsigned char *data, unsigned short dataLen,
+               unsigned int chInd);
+int zAti2_Open(unsigned char ch_id);
+unsigned short zGetUpLinkSduSize(void);
+int zAti2_RegRecvCb(T_ZAti2_AtRecvFunc cb);
+void zUsat_RegisterSendMsgFun(ZUSAT_SENDATCMDTOACCESSCHANNEL_FUNC cb);
+void zUsat_SendAtCmd(unsigned int ch_id, const unsigned char *data,
+                     unsigned short dataLen, unsigned int chInd);
+
 #endif /* _ZPSI_API_H_ */
