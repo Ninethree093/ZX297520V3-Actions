@@ -63,14 +63,27 @@
 
 ## 6. 下一步（真机验证）
 
-1. 整片 8MB 备份 + 单独备份 mtd3（imagefs）已有方案（`zx_rescue.py backup`）。
-2. **先 RAM 引导，不动 flash**（OpenWrt 社区同款流程，见第 7 节）：
-   - 让设备进 USB 下载模式（`19d2:0256 ZTE BootLoader`；短接 DL 引脚，或把 `zloader` 分区第 3 字节改成非 `'Z'`）；
-   - `zx297520v3-loader`（openloader 作 stage1，**带 fastboot 的 mainline U-Boot** 作 stage2，`make ARCH=arm CROSS_COMPILE=arm-none-eabi- zx297520v3_defconfig`）；
-   - `fastboot stage <bootable>`（把 uImage 头 + Image 或 Image 直接下载到 RAM）后 `fastboot oem run:"bootm 0x21000000"`（或对应加载地址）启动；
-   - 串口是 1.8V（TX/GND/RX，靠 USB 口），强烈建议接 UART 看 earlyprintk。
-   - 注意：本仓库 `zx_rescue.py ramboot` 的 stage2 是 `uboot_failsafe.bin`（Web 刷写用），不一定带 fastboot/bootm 命令行，测试自编内核用 mainline U-Boot 更合适。
-3. 确认能进内核、挂载 rootfs 后，再小步替换 imagefs 里的 `cpuap_*.lzma`（先备份、保留原分块回滚）。
+> 已准备好的 RAM 引导测试链路（2026-12-25，**全程不写 flash**）：
+>
+> 1. `scripts/kernel/build-uboot.sh` + `.github/workflows/uboot-ramboot.yml`（手动触发）
+>    构建 UZ901 安全版 mainline U-Boot：`TEXT_BASE=0x21DF0000`（32MB DDR 顶部，与
+>    `zx_rescue.py` 的 stage2 地址一致）、DTS memory 改为 32MB、USB ACM 控制台
+>    （`stdin/stdout/stderr=usbacm` + `CONSOLE_MUX`）、`loady`（`CMD_LOADB`）、
+>    ATAG 启动（`SUPPORT_PASSING_ATAGS`/`SETUP_MEMORY_TAGS`/`CMDLINE_TAG`）、
+>    `machid=0x1d63`（MACH_TYPE_ZX297520V3=7523）和 stock bootargs。
+>    产物：`u-boot.bin` 333,560 B（sha256 `d3600d45…d927`，`__bss_end=0x21e42aac`）。
+> 2. `scripts/kernel/ramboot_test.py --uboot u-boot.bin --kernel uImage_boot.bin`
+>    - 步骤 1：可选整片 8MB 备份（走已验证的 `zx_rescue.py backup full`，进 uboot_failsafe Web，不改 flash）
+>    - 步骤 2：`zx_rescue.py` 的 BootROM → openloader → 把 mainline U-Boot 载到 `0x21DF0000`
+>    - 步骤 3：自动识别 U-Boot USB 串口（`1337:0042` CDC-ACM，Windows 自带 usbser.sys，无需驱动/管理员），
+>      发 `loady 0x21000000`，用 YMODEM 发送 `uImage`（64B 头 + Image，5,016,868 B），并校验 U-Boot 回报的 Total Size
+>    - 步骤 4：`bootm 0x21000000`（uImage load/ep=`0x20448000`，ATAG 传入 machid + stock cmdline）
+>    - `uImage_boot.bin` 由 `cat out-kernel/uImage out-kernel/Image > uImage_boot.bin` 生成
+> 3. 恢复保证：全程不调用 `/flash_step`、不擦写 SPI NOR；内核挂死时拔 USB 断电重上电即回到原系统；
+>    有整片备份时还可用 `zx_rescue.py flash backup_8M.bin --part full --yes` 整片恢复。
+> 4. 观测：内核控制台是 ttyS1（1.8V UART）；无 UART 时以设备是否在 10~40 秒内重新出现网络
+>    （WiFi 热点 / USB RNDIS `0525:a4aa`）判断启动成功。失败后看 `bootm` 之前 U-Boot 的输出即可定位是否加载/校验问题。
+> 5. 通过后再小步替换 imagefs 里的 `cpuap_*.lzma`（先备份、保留原分块回滚）。
 
 ## 7. 芯片与社区资料
 
