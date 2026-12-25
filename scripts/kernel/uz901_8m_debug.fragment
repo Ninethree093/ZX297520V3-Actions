@@ -1,0 +1,13 @@
+# ---------------------------------------------------------------------------
+# UZ901 RAM-boot DEBUG fragment (merged only when DEBUG_USB_CONSOLE=1)
+#
+# The stock console is ttyS1 (1.8V UART pads) and no UART adapter is attached,
+# so a RAM-booted kernel that dies early is completely silent.  This fragment
+# builds the g_serial CDC-ACM gadget into the kernel; together with the
+# zx_bootlog patches in build-kernel.sh every printk() from the first line of
+# start_kernel is kept in a 128KB RAM ring buffer and streamed to the host as
+# soon as it opens the new USB serial port (VID 0525 PID a4a7).
+# ---------------------------------------------------------------------------
+CONFIG_USB_GADGET=y
+CONFIG_USB_G_SERIAL=y
+# CONFIG_USB_GADGET_NONE is not set

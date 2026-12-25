@@ -5,6 +5,11 @@ on:
     branches: [main, master]
   pull_request:
   workflow_dispatch:
+    inputs:
+      debug_console:
+        description: "RAM 引导诊断：构建 USB ACM 日志调试内核（g_serial + zx_bootlog）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -97,6 +102,7 @@ jobs:
         env:
           WORK: ${{ github.workspace }}/kbuild
           OUT: ${{ github.workspace }}/out-kernel
+          DEBUG_USB_CONSOLE: ${{ inputs.debug_console && '1' || '0' }}
 
       - name: 产物摘要
         if: always()

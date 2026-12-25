@@ -15,6 +15,9 @@
 # Env:
 #   WORK   scratch dir (default ./kbuild)      OUT   output dir (default ./out)
 #   JOBS   parallel make jobs (default nproc)   SKIP_TC=1 skip toolchain install
+#   DEBUG_USB_CONSOLE=1  RAM-boot debug build: merge uz901_8m_debug.fragment
+#                        (g_serial CDC-ACM) + zx_bootlog patches so every
+#                        printk from start_kernel is streamed over USB (0525:a4a7)
 #
 set -euo pipefail
 export LC_ALL=C
@@ -252,15 +255,235 @@ if "hub_release(struct kref *kref);" not in s and marker in s:
 PYEOF
 
 # ---------------------------------------------------------------------------
+# 3b. optional RAM-boot debug console: printk -> RAM ring -> g_serial CDC-ACM
+#     (enabled with DEBUG_USB_CONSOLE=1; see uz901_8m_debug.fragment)
+# ---------------------------------------------------------------------------
+if [ "${DEBUG_USB_CONSOLE:-0}" = "1" ]; then
+echo "== applying USB boot-log console patches (DEBUG_USB_CONSOLE=1)"
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+# 1) new file: drivers/usb/gadget/zx_bootlog.c ------------------------------
+bootlog_c = r'''/*
+ * zx_bootlog.c - keep every printk() from early boot in a RAM ring buffer and
+ * stream it out over the g_serial CDC-ACM port once a host opens /dev/ttyGS0.
+ * Debug aid for the UZ901 (ZX297520V3) RAM-boot test: the stock console is
+ * ttyS1 (1.8V UART pads) and no UART adapter is attached, so an early hang is
+ * otherwise completely silent.
+ */
+#include <linux/kernel.h>
+#include <linux/spinlock.h>
+#include <linux/kthread.h>
+#include <linux/delay.h>
+#include <linux/sched.h>
+#include <linux/init.h>
+
+#define ZX_BOOTLOG_SIZE (128 * 1024)
+
+static char zx_bootlog_ring[ZX_BOOTLOG_SIZE];
+static unsigned int zx_bootlog_head;	/* total bytes ever added */
+static unsigned int zx_bootlog_tail;	/* oldest byte still kept */
+static unsigned int zx_bootlog_sent;	/* bytes already handed to USB */
+static DEFINE_SPINLOCK(zx_bootlog_lock);
+
+extern int zx_gs_console_room(void);
+extern int zx_gs_console_write(const char *buf, int count);
+
+void zx_bootlog_add(const char *s, unsigned int n)
+{
+	unsigned long flags;
+	unsigned int pos, first;
+
+	if (!n)
+		return;
+	if (n > ZX_BOOTLOG_SIZE) {
+		s += n - ZX_BOOTLOG_SIZE;
+		n = ZX_BOOTLOG_SIZE;
+	}
+	spin_lock_irqsave(&zx_bootlog_lock, flags);
+	pos = zx_bootlog_head % ZX_BOOTLOG_SIZE;
+	first = ZX_BOOTLOG_SIZE - pos;
+	if (first > n)
+		first = n;
+	memcpy(zx_bootlog_ring + pos, s, first);
+	if (n > first)
+		memcpy(zx_bootlog_ring, s + first, n - first);
+	zx_bootlog_head += n;
+	if (zx_bootlog_head - zx_bootlog_tail > ZX_BOOTLOG_SIZE)
+		zx_bootlog_tail = zx_bootlog_head - ZX_BOOTLOG_SIZE;
+	spin_unlock_irqrestore(&zx_bootlog_lock, flags);
+}
+
+static void zx_bootlog_copyout(unsigned int pos, char *dst, unsigned int n)
+{
+	unsigned int start = pos % ZX_BOOTLOG_SIZE;
+	unsigned int first = ZX_BOOTLOG_SIZE - start;
+
+	if (first > n)
+		first = n;
+	memcpy(dst, zx_bootlog_ring + start, first);
+	if (n > first)
+		memcpy(dst + first, zx_bootlog_ring, n - first);
+}
+
+static int zx_bootlog_thread(void *arg)
+{
+	char tmp[2048];
+	unsigned long flags;
+	unsigned int pos, n;
+	int w;
+
+	while (!kthread_should_stop()) {
+		spin_lock_irqsave(&zx_bootlog_lock, flags);
+		if (zx_bootlog_sent < zx_bootlog_tail)
+			zx_bootlog_sent = zx_bootlog_tail;
+		pos = zx_bootlog_sent;
+		n = zx_bootlog_head - pos;
+		if (n > sizeof(tmp))
+			n = sizeof(tmp);
+		if (n)
+			zx_bootlog_copyout(pos, tmp, n);
+		spin_unlock_irqrestore(&zx_bootlog_lock, flags);
+
+		if (!n) {
+			msleep(50);
+			continue;
+		}
+		if (zx_gs_console_room() <= 0) {
+			msleep(50);
+			continue;
+		}
+		w = zx_gs_console_write(tmp, (int)n);
+		if (w > 0) {
+			spin_lock_irqsave(&zx_bootlog_lock, flags);
+			if (zx_bootlog_sent < pos + (unsigned int)w)
+				zx_bootlog_sent = pos + (unsigned int)w;
+			spin_unlock_irqrestore(&zx_bootlog_lock, flags);
+		} else {
+			msleep(50);
+		}
+	}
+	return 0;
+}
+
+static int __init zx_bootlog_init(void)
+{
+	struct task_struct *t;
+
+	t = kthread_run(zx_bootlog_thread, NULL, "zxbootlog");
+	if (IS_ERR(t))
+		pr_err("zx_bootlog: kthread_run failed\n");
+	return 0;
+}
+late_initcall(zx_bootlog_init);
+'''
+p = os.path.join(src, "drivers/usb/gadget/zx_bootlog.c")
+open(p, "w", encoding="utf-8", newline="\n").write(bootlog_c)
+print("wrote drivers/usb/gadget/zx_bootlog.c")
+
+# 2) drivers/usb/gadget/Makefile --------------------------------------------
+p = os.path.join(src, "drivers/usb/gadget/Makefile")
+s = open(p, encoding="latin-1", newline="").read()
+anchor = "obj-$(CONFIG_USB_G_SERIAL)\t+= g_serial.o\n"
+if "zx_bootlog.o" not in s and anchor in s:
+    s = s.replace(anchor, anchor + "obj-$(CONFIG_USB_G_SERIAL)\t+= zx_bootlog.o\n", 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched gadget/Makefile: zx_bootlog.o")
+else:
+    print("WARN: gadget/Makefile anchor missing or already patched")
+
+# 3) drivers/usb/gadget/u_serial.c: expose port 0 to the log streamer --------
+p = os.path.join(src, "drivers/usb/gadget/u_serial.c")
+s = open(p, encoding="latin-1", newline="").read()
+anchor = "static int gs_put_char(struct tty_struct *tty, unsigned char ch)"
+helpers = r'''/* ---- zx_bootlog: let the printk log streamer feed /dev/ttyGS0 ---- */
+int zx_gs_console_room(void)
+{
+	struct gs_port *port;
+	unsigned long flags;
+	int room = 0;
+
+	if (n_ports < 1 || !ports[0].port)
+		return 0;
+	port = ports[0].port;
+	spin_lock_irqsave(&port->port_lock, flags);
+	if (port->port_usb && port->open_count && port->port_write_buf.buf_buf)
+		room = (int)gs_buf_space_avail(&port->port_write_buf);
+	spin_unlock_irqrestore(&port->port_lock, flags);
+	return room;
+}
+EXPORT_SYMBOL(zx_gs_console_room);
+
+int zx_gs_console_write(const char *buf, int count)
+{
+	struct gs_port *port;
+	unsigned long flags;
+	int ret = -ENODEV;
+
+	if (n_ports < 1 || !ports[0].port)
+		return -ENODEV;
+	port = ports[0].port;
+	spin_lock_irqsave(&port->port_lock, flags);
+	if (port->port_usb && port->open_count && port->port_write_buf.buf_buf) {
+		unsigned int room = gs_buf_space_avail(&port->port_write_buf);
+		if (count > (int)room)
+			count = (int)room;
+		if (count > 0) {
+			ret = (int)gs_buf_put(&port->port_write_buf, buf, (unsigned int)count);
+			if (ret > 0)
+				gs_start_tx(port);
+		} else {
+			ret = 0;
+		}
+	}
+	spin_unlock_irqrestore(&port->port_lock, flags);
+	return ret;
+}
+EXPORT_SYMBOL(zx_gs_console_write);
+
+'''
+if "zx_gs_console_write" not in s and anchor in s:
+    s = s.replace(anchor, helpers + anchor, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched u_serial.c: zx_gs_console_room/write")
+else:
+    print("WARN: u_serial.c anchor missing or already patched")
+
+# 4) kernel/printk.c: feed every formatted printk line into the ring ---------
+p = os.path.join(src, "kernel/printk.c")
+s = open(p, encoding="latin-1", newline="").read()
+anchor = "#ifdef\tCONFIG_DEBUG_LL\n\tprintascii(printk_buf);\n#endif\n"
+hook = ("\n#ifdef CONFIG_USB_G_SERIAL\n"
+        "\t{\n"
+        "\t\textern void zx_bootlog_add(const char *s, unsigned int n);\n"
+        "\t\tzx_bootlog_add(printk_buf, (unsigned int)printed_len);\n"
+        "\t}\n"
+        "#endif\n")
+if "zx_bootlog_add" not in s and anchor in s:
+    s = s.replace(anchor, anchor + hook, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched kernel/printk.c: zx_bootlog_add hook")
+else:
+    print("WARN: kernel/printk.c anchor missing or already patched")
+PYEOF
+fi
+
+# ---------------------------------------------------------------------------
 # 4. configuration
 # ---------------------------------------------------------------------------
 echo "== configuring"
 cd "$SRC"
 make ARCH=arm zx297510ufi_defconfig >/dev/null
 scripts/kconfig/merge_config.sh -m .config "$HERE/uz901_8m.fragment" > "$OUT/merge.log" 2>&1 || true
+if [ "${DEBUG_USB_CONSOLE:-0}" = "1" ]; then
+  scripts/kconfig/merge_config.sh -m .config "$HERE/uz901_8m_debug.fragment" >> "$OUT/merge.log" 2>&1 || true
+fi
 yes "" | make ARCH=arm oldconfig > "$OUT/oldconfig.log" 2>&1 || true
 cp .config "$OUT/config"
-grep -E '^CONFIG_(ARCH_ZX297520V3|PREEMPT_RT_FULL|SWAP|MIN_8M_VERSION|MODULES)=' .config || true
+grep -E '^CONFIG_(ARCH_ZX297520V3|PREEMPT_RT_FULL|SWAP|MIN_8M_VERSION|MODULES|USB_G_SERIAL|USB_GADGET_NONE|USB_NONE)=' .config || true
 if ! grep -q '^CONFIG_ARCH_ZX297520V3=y' .config; then
   echo "ERROR: ARCH_ZX297520V3 not selected after merge" >&2
   exit 1
@@ -295,9 +518,11 @@ ls -l arch/arm/boot/Image
 # ---------------------------------------------------------------------------
 echo "== packaging"
 cp arch/arm/boot/Image "$OUT/Image"
+IMG_NAME="Linux-3.4.110-rt140"
+if [ "${DEBUG_USB_CONSOLE:-0}" = "1" ]; then IMG_NAME="Linux-3.4.110-rt140-dbg"; fi
 set +e
 python3 "$HERE/pack_cpuap.py" --image "$OUT/Image" --hdr "$HERE/cpuap_hdr_384.bin" \
-        --out "$OUT" --name "Linux-3.4.110-rt140" | tee "$OUT/package_stdout.txt"
+        --out "$OUT" --name "$IMG_NAME" | tee "$OUT/package_stdout.txt"
 rc=${PIPESTATUS[0]}
 set -e
 
@@ -305,6 +530,7 @@ set -e
 {
   echo "kernel version : $(make -s ARCH=arm kernelversion 2>/dev/null || echo 3.4.110)"
   echo "localversion   : $(cat localversion-rt 2>/dev/null || true)"
+  echo "debug console  : ${DEBUG_USB_CONSOLE:-0} (uImage name $IMG_NAME)"
   echo "gcc            : $(arm-linux-gnueabi-gcc --version | head -1)"
   echo "config         : $OUT/config"
   echo "uImage sha256  : $(sha256sum "$OUT/uImage" | cut -d' ' -f1)"

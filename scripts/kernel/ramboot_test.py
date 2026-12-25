@@ -37,6 +37,8 @@ import zx_rescue as zr  # noqa: E402
 SOH, STX, EOT, ACK, NAK, CAN = 0x01, 0x02, 0x04, 0x06, 0x15, 0x18
 CRC_EOF = 0x1A
 UBOOT_VID, UBOOT_PID = 0x1337, 0x0042
+# debug kernel: g_serial CDC-ACM gadget (drivers/usb/gadget/serial.c defaults)
+DEBUG_VID, DEBUG_PID = 0x0525, 0xa4a7
 IH_MAGIC = 0x27051956
 
 
@@ -108,7 +110,7 @@ def validate_uimage(path):
 # ---------------------------------------------------------------------------
 # USB ACM port discovery (U-Boot gadget 1337:0042)
 # ---------------------------------------------------------------------------
-def _win_acm_candidates():
+def _win_acm_candidates(vid=UBOOT_VID, pid=UBOOT_PID):
     out = []
     try:
         import winreg
@@ -127,7 +129,7 @@ def _win_acm_candidates():
             except OSError:
                 break
             low = name.lower()
-            if "vid_1337" not in low or "pid_0042" not in low:
+            if ("vid_%04x" % vid) not in low or ("pid_%04x" % pid) not in low:
                 continue
             try:
                 sub = winreg.OpenKey(root, name)
@@ -152,7 +154,7 @@ def _win_acm_candidates():
     return out
 
 
-def _posix_acm_candidates():
+def _posix_acm_candidates(vid=UBOOT_VID, pid=UBOOT_PID):
     import glob
     out = []
     for dev in sorted(glob.glob("/dev/ttyACM*")):
@@ -160,33 +162,81 @@ def _posix_acm_candidates():
         try:
             real = os.path.realpath("/sys/class/tty/%s/device" % name)
             parent = os.path.dirname(real)
-            vid = open(os.path.join(parent, "idVendor")).read().strip().lower()
-            pid = open(os.path.join(parent, "idProduct")).read().strip().lower()
-            if vid == "%04x" % UBOOT_VID and pid == "%04x" % UBOOT_PID:
+            vid_s = open(os.path.join(parent, "idVendor")).read().strip().lower()
+            pid_s = open(os.path.join(parent, "idProduct")).read().strip().lower()
+            if vid_s == "%04x" % vid and pid_s == "%04x" % pid:
                 out.append(dev)
         except Exception:
             pass
     return out
 
 
-def find_acm_port():
+def find_acm_port(vid=UBOOT_VID, pid=UBOOT_PID):
     if os.name == "nt":
-        return _win_acm_candidates()
-    return _posix_acm_candidates()
+        return _win_acm_candidates(vid, pid)
+    return _posix_acm_candidates(vid, pid)
 
 
-def wait_acm(timeout=90):
+def wait_acm(timeout=90, vid=UBOOT_VID, pid=UBOOT_PID, label="U-Boot USB 串口"):
     t0 = time.time()
     last = None
     while time.time() - t0 < timeout:
-        ports = find_acm_port()
+        ports = find_acm_port(vid, pid)
         if ports:
             return ports[0]
         if int(time.time() - t0) % 5 == 0 and last != int(time.time() - t0):
             last = int(time.time() - t0)
-            info("    等待 U-Boot USB 串口 (1337:0042 CDC-ACM) 出现... %ds" % last)
+            info("    等待 %s (%04x:%04x CDC-ACM) 出现... %ds" % (label, vid, pid, last))
         time.sleep(0.5)
     return None
+
+
+def capture_debug_log(path, timeout=90, seconds=30):
+    """Wait for the debug kernel's g_serial CDC-ACM (0525:a4a7) and dump its log."""
+    info("")
+    info("---- 等待内核 USB 日志串口 (0525:a4a7 g_serial CDC-ACM) ----")
+    port = wait_acm(timeout, DEBUG_VID, DEBUG_PID, label="内核日志串口")
+    if not port:
+        info("[!] 内核 USB 日志串口未出现（内核可能在 g_serial 初始化之前就停了）")
+        return False
+    info("[+] 内核日志串口: %s，打开并读取 %d 秒..." % (port, seconds))
+    ser = None
+    t0 = time.time()
+    while time.time() - t0 < 15.0:
+        try:
+            ser = zr._open_serial(port, 115200)
+            break
+        except Exception:
+            time.sleep(0.5)
+    if ser is None:
+        info("[!] 打开 %s 失败" % port)
+        return False
+    buf = bytearray()
+    end = time.time() + seconds
+    try:
+        while time.time() < end:
+            chunk = ser.read(4096)
+            if chunk:
+                buf += chunk
+    finally:
+        try:
+            ser.close()
+        except Exception:
+            pass
+    try:
+        open(path, "wb").write(bytes(buf))
+    except Exception as e:
+        info("[!] 写入 %s 失败: %s" % (path, e))
+    info("[+] 已收到 %d 字节内核日志 -> %s" % (len(buf), path))
+    info("---- 内核日志 ----")
+    try:
+        sys.stdout.write(buf.decode("utf-8", "replace"))
+        sys.stdout.flush()
+    except Exception:
+        pass
+    info("")
+    info("---- 日志结束 ----")
+    return len(buf) > 0
 
 
 # ---------------------------------------------------------------------------
@@ -322,6 +372,10 @@ def main(argv=None):
     ap.add_argument("--acm-port", default=None, help="U-Boot USB ACM 串口（默认自动识别 1337:0042）")
     ap.add_argument("--wait", type=int, default=1800, help="等待进入下载模式秒数 [默认 1800]")
     ap.add_argument("--acm-timeout", type=int, default=120, help="等待 U-Boot ACM 串口秒数 [默认 120]")
+    ap.add_argument("--debug-log", default=None, metavar="FILE",
+                    help="bootm 后等待内核 g_serial 串口 (0525:a4a7) 并把内核日志保存到 FILE（调试内核用）")
+    ap.add_argument("--debug-log-timeout", type=int, default=90, help="等待内核日志串口秒数 [默认 90]")
+    ap.add_argument("--debug-log-seconds", type=int, default=30, help="读取内核日志秒数 [默认 30]")
     ap.add_argument("--yes", action="store_true", help="跳过开始前的确认")
     args = ap.parse_args(argv)
 
@@ -408,10 +462,21 @@ def main(argv=None):
         info("    设备管理器里看是否出现 'USB 串行设备'；U-Boot 已从 RAM 运行，断电重启即可恢复原系统。")
         return 1
     info("[+] U-Boot ACM 串口: %s" % port)
-    try:
-        ser = zr._open_serial(port, 115200)
-    except Exception as e:
-        info("[!] 打开 %s 失败: %s" % (port, e))
+    # Windows usbser.sys enumerates the COM port name a moment before the port
+    # is actually openable (CreateFileW returns ERROR_ACCESS_DENIED / WinError 5
+    # during that window), so retry for a while instead of failing at once.
+    ser = None
+    last_err = None
+    t_open = time.time()
+    while time.time() - t_open < 30.0:
+        try:
+            ser = zr._open_serial(port, 115200)
+            break
+        except Exception as e:
+            last_err = e
+            time.sleep(0.5)
+    if ser is None:
+        info("[!] 打开 %s 失败: %s" % (port, last_err))
         return 1
     try:
         buf, hit = read_until(ser, [b"=> ", b"U-Boot ready"], timeout=25.0, echo=True)
@@ -461,6 +526,12 @@ def main(argv=None):
             info("    可用 SSH/Web 验证；若 60 秒内没有任何反应，说明内核在该配置下启动失败。")
             info("    恢复方法：拔掉 USB、给设备断电再上电 —— flash 未改动，原厂系统会正常启动。")
             info("=" * 70)
+            if args.debug_log:
+                try:
+                    ser.close()
+                except Exception:
+                    pass
+                capture_debug_log(args.debug_log, args.debug_log_timeout, args.debug_log_seconds)
         elif "ERROR" in txt or "Bad Magic" in txt or "Application terminated" in txt:
             info("[!] bootm 失败，输出见上。设备仍由 U-Boot 控制，可重试或断电恢复。")
             return 1
