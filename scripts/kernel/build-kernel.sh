@@ -162,7 +162,27 @@ if ! grep -q 'IRAM_BASE_ADDR_ZCAT_MODE' "$SRC/arch/arm/mach-zx297520v3/include/m
 EOF
 fi
 
-# 4) drivers/soc/zte/power/zx-pm.c defines psm_record_time_cnt / psm_record_time
+# 4) drivers/soc/zte/tsc/zx-tsc.c still uses the v2 IRAM names
+#    (IRAM_BASE_ADDR_TPC / _PUB_RF / _SLAVE_AFC).  On v3 the TSC block lives
+#    at IRAM_TSC_BASE (mach/iomap.h) and zx-tsc.h addresses it as
+#    TSCTRL_TEMPADC1 (+0x100), TSCTRL_TEMPADCRF (+0x108),
+#    TSCTRL_TEMPADCRFd (+0x10c).  Map the v2 names onto those words:
+#      TPC        -> IRAM_TSC_BASE (memset of the 1K TSC IRAM in init)
+#      PUB_RF+0x40-> TSCTRL_TEMPADC1 (+0x100)  [IRAM_TEMPCOMP_DAC]
+#      SLAVE_AFC+8 -> TSCTRL_TEMPADCRF (+0x108) [IRAM_TEMPCOMP_RFDDAC]
+#      SLAVE_AFC+c -> TSCTRL_TEMPADCRFd (+0x10c) [IRAM_TEMPCOMP_RFDTEMP]
+if ! grep -q 'IRAM_BASE_ADDR_TPC' "$SRC/arch/arm/mach-zx297520v3/include/mach/iomap.h"; then
+  cat >> "$SRC/arch/arm/mach-zx297520v3/include/mach/iomap.h" <<'EOF'
+
+/* v2 IRAM names still referenced by drivers/soc/zte/tsc/zx-tsc.c.
+ * Mapped onto the v3 TSC IRAM block (IRAM_TSC_BASE, see zx-tsc.h TSCTRL_*). */
+#define IRAM_BASE_ADDR_TPC        IRAM_TSC_BASE
+#define IRAM_BASE_ADDR_SLAVE_AFC  (IRAM_TSC_BASE + 0x100)
+#define IRAM_BASE_ADDR_PUB_RF     (IRAM_TSC_BASE + 0xc0)
+EOF
+fi
+
+# 5) drivers/soc/zte/power/zx-pm.c defines psm_record_time_cnt / psm_record_time
 #    inside "#ifdef CONFIG_ZX_RAM_CONSOLE", but pm_psm_flag_print() uses them
 #    whenever CONFIG_CPU_IDLE=y -> move the definitions out of the guard.
 #    zx-cpuidle.h also lacks the extern for zx_idle_get_idle_flag() in the
