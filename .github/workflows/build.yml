@@ -65,6 +65,12 @@ jobs:
           python3 scripts/mk_hosts_block.py scripts/adaway-hosts.txt /tmp/hosts.block
           diff -q /tmp/hosts.block overlay/etc/uz901/hosts.block && echo "hosts.block reproducible"
 
+      - name: 校验一键救砖脚本（语法 + 离线自检）
+        run: |
+          python3 -m py_compile scripts/zx_rescue.py scripts/flash_failsafe.py
+          python3 scripts/zx_rescue.py --version
+          python3 scripts/zx_rescue.py self-test
+
       - name: 上传工具产物
         uses: actions/upload-artifact@v4
         with:

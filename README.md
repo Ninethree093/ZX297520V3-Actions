@@ -4,7 +4,8 @@
 
 > 本仓库**不包含任何厂商二进制固件**（busybox、zte_ufi、内核、基带固件等均不在此仓库）。  
 > 仓库内容 = 我们新增/修改的脚本与 C 源码 + 打包脚本 + 刷机文档 + CI 流程。  
-> 打包镜像需要你自备一份从自己设备备份/解包得到的原厂 rootfs。
+> 打包镜像需要你自备一份从自己设备备份/解包得到的原厂 rootfs。  
+> 例外：`scripts/zx_rescue.py` 内嵌了 `openloader` 与 `uboot_failsafe` 两个**开源**引导文件（附 SHA256），用于一键救砖。
 
 ---
 
@@ -22,6 +23,7 @@
 | **zram swap 真正生效** | 原厂 `/etc/rc` 本来就写了 `mkswap /dev/zram0; swapon /dev/zram0`，但自带 busybox 没编 `swapon` applet → 一直没生效；补一个 21KB 的 `/sbin/swapon` 即可 | `src/swapon.c` |
 | **DNS 去广告** | dnsmasq 10.0 的 `conf-dir` 机制 + AdAway 列表（6538 条，145KB，`addn-hosts`） | `overlay/etc/dnsmasq.conf` + `overlay/etc/uz901/hosts.block` |
 | 启动自愈 | 每次开机恢复用户保存的调频/LED/QoS 设置，确保 dnsmasq 读到自定义规则 | `overlay/usr/sbin/wb-uz901.sh` |
+| **一键救砖脚本** | 单文件 `scripts/zx_rescue.py`：自动等待 BootROM 下载模式 → openloader 两段式 RAM 引导 → uboot_failsafe → 上传/擦除/写入/回读校验/重启；支持整片/分区备份与状态查询 | `scripts/zx_rescue.py` |
 
 ---
 
@@ -53,7 +55,8 @@
     ├── pad_image.py              # 补零到 rootfs 分区大小
     ├── mk_hosts_block.py         # AdAway hosts → 紧凑 hosts.block
     ├── adaway-hosts.txt          # AdAway 默认列表快照（CC-BY 3.0）
-    └── flash_failsafe.py         # 通过 uboot_failsafe 的 RNDIS Web 接口刷写 rootfs
+    ├── zx_rescue.py              # 一键救砖/刷机脚本（内嵌 openloader + uboot_failsafe，单文件可分享）
+    └── flash_failsafe.py         # 早期刷写脚本：只通过 RNDIS Web 接口刷写 rootfs
 ```
 
 ---
@@ -80,13 +83,27 @@ MKSQUASHFS=mksquashfs sh scripts/make_image.sh base_rootfs build out
 - 若在仓库 **Settings → Variables** 里配置 `BASE_ROOTFS_URL`（指向你自备的基础 rootfs tar.gz 直链），**`image`** 任务会额外组装并校验 `rootfs_flash.bin`，校验三文件哈希并上传 Artifacts（`rootfs-flash-image`）。
   > 不建议把厂商 rootfs 直接提交到公开仓库；用私有 release/对象存储 + 变量引用更合适。
 
-### 3) 刷机
+### 3) 刷机 / 救砖（一键脚本）
 
-见 [`docs/flash-and-rescue.md`](docs/flash-and-rescue.md)。要点：
+```sh
+pip install pyserial                       # 串口依赖（Windows 保留 RNDIS 驱动）
+
+python scripts/zx_rescue.py flash rootfs_flash.bin   # 刷 rootfs：自动等待短接 → RAM 引导 → 上传/擦写/回读校验 → 重启
+python scripts/zx_rescue.py backup full -o backup_8M.bin   # 先备份整片 8MB
+python scripts/zx_rescue.py status         # 查看 failsafe 状态 / 闪存 / 分区表
+python scripts/zx_rescue.py self-test      # 离线自检（CI 也会跑）
+```
+
+- 脚本是**单文件**，内嵌 `openloader` + `uboot_failsafe`（SHA256 已固定），可以单独发给别人；
+- 设备已在 Web Failsafe 时加 `--no-ramboot` 跳过短接引导；整片恢复用 `--part full`（镜像必须正好 8,388,608 字节）；
+- 刷写前会显示镜像大小/MD5/SHA256 与目标分区，要求输入 `YES` 确认（`--yes` 跳过）；
+- 详细用法、选项与排障见 [`docs/flash-and-rescue.md`](docs/flash-and-rescue.md)。
+
+手工流程与原理仍见 [`docs/flash-and-rescue.md`](docs/flash-and-rescue.md)。要点：
 
 - **只刷 mtd4(rootfs)**，不动 imagefs/userdata/nvrofs/uboot/zloader；
-- 刷机前必须先做整片 8MB 备份；
-- 通过 BootROM 短接（背面 `BOOT` + `1.8V` 焊盘）进入下载模式，用 ramboot 载入 openloader + uboot_failsafe，再经 RNDIS `192.168.72.1` 写入 rootfs；
+- 刷机前必须先做整片 8MB 备份（`zx_rescue.py backup full`）；
+- 通过 BootROM 短接（背面 `BOOT` + `1.8V` 焊盘）进入下载模式，载入 openloader + uboot_failsafe，再经 RNDIS `192.168.72.1` 写入 rootfs；
 - **不要**在运行中的系统里擦写 rootfs（会半砖）；
 - 内核 `verify_app` 会校验 `/bin/busybox`、`/etc/rc`、`/sbin/zte_ufi` 三个文件的 SHA256，任何一个被改，开机约 29 秒后自动复位。
 

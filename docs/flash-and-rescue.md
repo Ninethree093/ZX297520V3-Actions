@@ -5,6 +5,90 @@
 
 ---
 
+## 0. 一键脚本 `scripts/zx_rescue.py`（推荐）
+
+整个救砖流程（短接进入 BootROM → openloader 两段式 RAM 引导 → uboot_failsafe
+RNDIS Web → 上传 / 擦除 / 写入 / 回读校验 / 重启）已封装成一个**单文件** Python 3
+脚本。把 `scripts/zx_rescue.py` 单独发给别人也能直接用：脚本内嵌了 `openloader` 与
+`uboot_failsafe` 两个开源引导文件（SHA256 见 0.4），不依赖仓库其它文件，离线也能跑。
+
+### 0.1 准备
+
+- PC：Windows 10/11、Linux 或 macOS，Python 3.8+
+- 串口依赖：`pip install pyserial`
+  （Windows 默认走 DL1 的 CDC 串口，保留 RNDIS 驱动；装好 ZTE USB 驱动即可）
+- 可选：`pip install pyusb` + libusb/WinUSB 驱动，配合 `--usb-bulk` 走原始 USB bulk 端点
+- 硬件：设备拆后盖，露出背面 `BOOT / TX / 1.8V / RXD` 调试焊盘（见 `img/Debug-Pins-Label.jpg`）
+
+### 0.2 最常用：刷 rootfs（救半砖 / 换定制系统）
+
+```sh
+python zx_rescue.py flash rootfs_flash.bin
+```
+
+脚本会：
+
+1. 打印镜像大小 / md5 / sha256 与目标分区，要求输入 `YES` 确认（`--yes` 跳过）；
+2. 检测 `http://192.168.72.1`：已在线则直接继续；否则打印短接说明并一直等待设备进入下载模式；
+3. 自动识别 DL1 串口 → 发 Joselito 漏洞（CVE-2026-40003）绕过 secure boot →
+   下载 `openloader` 到 SRAM `0x00082000` → 下载 `uboot_failsafe` 到 DDR `0x21DF0000`；
+4. 等 RNDIS + Web Failsafe 上线；
+5. 上传镜像到设备内存（校验长度与 MD5）→ 分段擦除 → 分段写入；
+6. 通过 `/backup?part=rootfs` 回读，与镜像逐字节比对（`--no-verify` 可跳过）；
+7. 发送 `/reboot`，提示拔掉 USB 再插上冷启动。
+
+刷 rootfs 只影响 mtd4；userdata / imagefs / uboot / nvrofs / zloader 都不会动。
+
+### 0.3 其他用法
+
+| 命令 | 作用 |
+|---|---|
+| `python zx_rescue.py flash rootfs_flash.bin` | 刷 rootfs（默认目标），全自动 |
+| `python zx_rescue.py flash full_8M.bin --part full --yes` | 整片 8MB 恢复（必须正好 8,388,608 字节，高危） |
+| `python zx_rescue.py flash imagefs.bin --part imagefs` | 刷 imagefs（内核 + 基带固件） |
+| `python zx_rescue.py flash uboot.bin --part uboot --yes` | 刷 uboot（高危） |
+| `python zx_rescue.py backup full -o backup_8M.bin` | 整片备份（经 failsafe `/backup` 接口） |
+| `python zx_rescue.py backup rootfs -o rootfs_backup.bin` | 只备份 rootfs |
+| `python zx_rescue.py ramboot` | 只引导进 Web Failsafe，之后可用浏览器操作 |
+| `python zx_rescue.py status` | 查看 failsafe 是否在线、闪存型号/容量、分区表、bootargs、memtest |
+| `python zx_rescue.py self-test` | 离线自检（校验内嵌引导文件 + 本地模拟 HTTP 刷写流程，不需要硬件） |
+
+常用选项：
+
+- `--no-ramboot`：设备已在 Web Failsafe（例如上次只做到一半），跳过短接 / RAM 引导；
+- `--port COM22` / `--port /dev/ttyACM0`：手动指定下载串口（默认自动找 DL1）；
+- `--backup-before backup_8M.bin`：刷写前先自动整片备份（刷高风险目标时建议加）；
+- `--no-verify` / `--strict-verify`：关闭回读校验 / 校验失败直接报错退出；
+- `--stage1 FILE --stage2 FILE`：替换内嵌的引导文件；
+- `--no-exploit`：禁用 secure boot 绕过（仅调试用，正常设备必须启用）；
+- `--wait 0`：一直等待设备进入下载模式（默认等 1800 秒）；
+- `--web-url URL`：改 Web Failsafe 地址（默认 `http://192.168.72.1`）。
+
+### 0.4 内嵌引导文件
+
+| 文件 | 大小 | SHA256 | 来源 |
+|---|---|---|---|
+| `openloader_up_hdr.bin` | 4,384 B | `c7a9f19a00f2a664c47ce85f6ace049b7ff48430c89fc7e1017f244ba4a1b787` | zx297520v3-mainline/openloader（带 0x1B8 引导头，entry `0x000821B9`） |
+| `uboot_failsafe.bin` | 301,480 B | `705b15870758c125f4e64cbc5bfe9e86ba2f7309fde6be35312d62c5c979b530` | WifiChan/7520v3-u-boot（Web Failsafe U-Boot） |
+
+脚本每次运行都会校验解压后的 SHA256；`self-test` 还会用本地 mock HTTP 服务器把
+上传 / 擦除 / 写入 / 回读 / 重启完整跑一遍。
+
+### 0.5 常见问题
+
+- **脚本一直等设备 / 找不到 DL1 串口**：确认短接的是 `BOOT` 与 `1.8V`（不是 TX/RXD），
+  保持短接再插 USB 上电；Windows 设备管理器应出现 `DL1 Interface (COMx)`，没有就先装
+  `ZTE_USB_Drivers`；Linux 把用户加入 `dialout` 组，或用 `--port` 指定。
+- **提示 `无法连接 http://192.168.72.1`**：设备还没进 failsafe，或电脑没拿到
+  `192.168.72.x` 地址（RNDIS 网卡没驱动 / 被禁用）。可先 `ramboot` 再 `status` 排查。
+- **`ramboot` 成功但 Web 打不开**：等 10~20 秒让 RNDIS/DHCP 就绪；检查是否有别的网卡
+  占用了 `192.168.72.x` 网段。
+- **刷完设备没反应**：软重启后 USB 不会立即重新枚举，**拔掉 USB 再插上**冷启动，等 30~60 秒。
+- **回读校验失败**：先用 `status` 看设备分区表 / 闪存是否正常；可重刷一次；仍失败时用
+  `backup full` 把整片读出来人工比对。
+
+---
+
 ## 1. 分区表（8MB SPI NOR）
 
 | 分区 | mtd | 起始偏移 | 大小 | 说明 |
@@ -96,7 +180,10 @@ failsafe U-Boot 自带 HTTP 服务（`http://192.168.72.1`）：
 | `GET /flash_step?mode=write&offset=N` | 分段写入 mtd4 |
 | `GET /reboot` | 重启 |
 
-本仓库 `scripts/flash_failsafe.py` 已封装完整流程：
+> 以上 3.1~3.3 的手工流程已全部封装进 `scripts/zx_rescue.py`（推荐直接
+> `python zx_rescue.py flash rootfs_flash.bin`）；下面保留原理与手工步骤供理解/排障。
+
+本仓库 `scripts/flash_failsafe.py` 是最早的刷写脚本（只做 3.3 这一段，不含 RAM 引导与回读校验）：
 
 ```sh
 python3 scripts/flash_failsafe.py out/rootfs_flash.bin
@@ -161,7 +248,7 @@ dmesg | head                      # 或 cat /proc/version
 ### 5.1 只坏了 rootfs（最常见：反复重启 / 卡在内核挂载 rootfs / 白灯常亮但 USB 有 DL 口）
 
 - 现象：串口日志 `VFS: Unable to mount root fs on unknown-block(31,4)` → `Kernel panic`；或刷错镜像导致 verify_app 复位。
-- 修复：按第 3 节重新走 **BootROM 短接 → ramboot → uboot_failsafe → 刷回正确 rootfs**。imagefs/userdata/nvrofs 未动，数据都在。
+- 修复：直接运行 `python zx_rescue.py flash rootfs_flash.bin`（等价于 BootROM 短接 → ramboot → uboot_failsafe → 刷回 rootfs + 回读校验），或按第 3 节手工操作。imagefs/userdata/nvrofs 未动，数据都在。
 - 想回原厂：把 `rootfs_flash.bin` 换成原厂 mtd4 备份（或整片备份的 `0x488000` 起 3,244,032 字节）刷入。
 
 ### 5.2 连 BootROM 下载口都没有（短接无 DL 端口）
