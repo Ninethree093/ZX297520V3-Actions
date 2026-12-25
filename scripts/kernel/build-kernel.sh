@@ -162,6 +162,43 @@ if ! grep -q 'IRAM_BASE_ADDR_ZCAT_MODE' "$SRC/arch/arm/mach-zx297520v3/include/m
 EOF
 fi
 
+# 4) drivers/soc/zte/power/zx-pm.c defines psm_record_time_cnt / psm_record_time
+#    inside "#ifdef CONFIG_ZX_RAM_CONSOLE", but pm_psm_flag_print() uses them
+#    whenever CONFIG_CPU_IDLE=y -> move the definitions out of the guard.
+#    zx-cpuidle.h also lacks the extern for zx_idle_get_idle_flag() in the
+#    normal (non-recovery) build.
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+p = os.path.join(src, "drivers/soc/zte/power/zx-pm.c")
+s = open(p, "r", encoding="latin-1", newline="").read()
+defs = ("unsigned int psm_record_time_cnt=0; \t\n"
+        "unsigned int psm_record_time= 30; \n"
+        "module_param(psm_record_time, uint, 0644);\n")
+anchor = "#ifdef CONFIG_ZX_RAM_CONSOLE \n#define\t PM_LOG_SRAM_SIZE"
+if defs in s and anchor in s:
+    s = s.replace(defs, "", 1)
+    s = s.replace(anchor,
+                  "/* used by pm_psm_flag_print() regardless of CONFIG_ZX_RAM_CONSOLE */\n"
+                  + defs + "\n" + anchor, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched zx-pm.c: moved psm_record_time definitions out of RAM_CONSOLE guard")
+
+h = os.path.join(src, "drivers/soc/zte/power/zx-cpuidle.h")
+t = open(h, "r", encoding="latin-1", newline="").read()
+if "extern int zx_idle_get_idle_flag(void);" not in t:
+    marker = "#endif /* __MACH_ZX_CPU_IDLE_H */"
+    add = ("#if !defined(CONFIG_SYSTEM_RECOVERY) && !defined(_USE_TestHarness)\n"
+           "extern int zx_idle_get_idle_flag(void);\n"
+           "#endif\n\n")
+    t = t.replace(marker, add + marker, 1)
+    open(h, "w", encoding="latin-1", newline="").write(t)
+    print("patched zx-cpuidle.h: extern zx_idle_get_idle_flag")
+PYEOF
+
 # ---------------------------------------------------------------------------
 # 4. configuration
 # ---------------------------------------------------------------------------
