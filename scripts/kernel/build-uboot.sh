@@ -258,6 +258,18 @@ diag = r'''		{
 			*(volatile unsigned int *)0x01306178UL = v_l2 & ~1u;
 		if (v_l3 & 1)
 			*(volatile unsigned int *)0x0130617CUL = v_l3 & ~1u;
+		/* zx297520v3: the vendor 3.4 kernel uses high vectors (SCTLR.V=1)
+		 * and never writes VBAR.  Mainline U-Boot (CONFIG_HAS_VBAR) leaves
+		 * VBAR pointing at its own relocated vector table, so the first IRQ
+		 * taken by the kernel would jump into stale U-Boot code.  Restore the
+		 * high-vector base that the stock loader/BootROM leaves in VBAR. */
+		asm volatile("mov r0, #0xff000000\n\t"
+			     "orr r0, r0, #0x00ff0000\n\t"
+			     "mcr p15, 0, r0, c12, c0, 0\n\t"
+			     "isb\n\t"
+			     : : : "r0", "memory");
+		asm volatile("mrc p15, 0, %0, c12, c0, 0" : "=r" (v_vbar));
+		printf("zx pre-jump: VBAR restored to %08x\n", v_vbar);
 	}
 '''
 if "zx pre-jump" not in s and anchor in s:
