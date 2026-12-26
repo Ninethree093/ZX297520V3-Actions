@@ -23,6 +23,7 @@ Usage:
 import argparse
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import sys
@@ -237,6 +238,105 @@ def capture_debug_log(path, timeout=90, seconds=30):
     info("")
     info("---- 日志结束 ----")
     return len(buf) > 0
+
+
+def usb_present(timeout=15):
+    """Return set of 'vid:pid' (lowercase) for USB devices currently present."""
+    if os.name != "nt":
+        return set()
+    ps = ("Get-PnpDevice -PresentOnly | Where-Object { $_.InstanceId -match '^USB\\\\VID_' } "
+          "| ForEach-Object { $_.InstanceId }")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
+                           capture_output=True, text=True, timeout=timeout)
+    except Exception:
+        return set()
+    out = set()
+    for line in (r.stdout or "").splitlines():
+        m = re.search(r"USB\\VID_([0-9A-Fa-f]{4})&PID_([0-9A-Fa-f]{4})", line)
+        if m:
+            out.add("%s:%s" % (m.group(1).lower(), m.group(2).lower()))
+    return out
+
+
+def watch_after_boot(base_usb, debug_log=None, timeout=90, debug_seconds=30):
+    """After the jump, watch the USB topology to see whether the kernel takes over USB."""
+    info("")
+    info("---- 步骤 4b: 监视 USB 拓扑（最多 %d 秒）----" % timeout)
+    prev = set(base_usb)
+    t0 = time.time()
+    last_status = -100
+    deadline = t0 + timeout
+    saw_uboot_gone = False
+    while time.time() < deadline:
+        cur = usb_present()
+        if cur != prev:
+            gone = prev - cur
+            new = cur - prev
+            if gone:
+                info("[*] %4ds USB 设备消失: %s" % (int(time.time() - t0), ", ".join(sorted(gone))))
+                if "1337:0042" in gone:
+                    saw_uboot_gone = True
+                    info("    -> U-Boot 的 1337:0042 已断开：内核接管/复位了 USB 控制器（内核在运行）")
+            if new:
+                info("[+] %4ds 新 USB 设备: %s" % (int(time.time() - t0), ", ".join(sorted(new))))
+            prev = cur
+        if "0525:a4a7" in cur and debug_log:
+            info("[+] 内核调试串口 0525:a4a7 出现，读取 %d 秒日志..." % debug_seconds)
+            port = None
+            for _ in range(20):
+                ports = find_acm_port(DEBUG_VID, DEBUG_PID)
+                if ports:
+                    port = ports[0]
+                    break
+                time.sleep(0.5)
+            if port:
+                ser = None
+                t1 = time.time()
+                while time.time() - t1 < 15.0:
+                    try:
+                        ser = zr._open_serial(port, 115200)
+                        break
+                    except Exception:
+                        time.sleep(0.5)
+                if ser is not None:
+                    buf = bytearray()
+                    end = time.time() + debug_seconds
+                    try:
+                        while time.time() < end:
+                            chunk = ser.read(4096)
+                            if chunk:
+                                buf += chunk
+                    finally:
+                        try:
+                            ser.close()
+                        except Exception:
+                            pass
+                    try:
+                        open(debug_log, "wb").write(bytes(buf))
+                    except Exception as e:
+                        info("[!] 写入 %s 失败: %s" % (debug_log, e))
+                    info("[+] 已收到 %d 字节内核日志 -> %s" % (len(buf), debug_log))
+                    info("---- 内核日志 ----")
+                    try:
+                        sys.stdout.write(buf.decode("utf-8", "replace"))
+                        sys.stdout.flush()
+                    except Exception:
+                        pass
+                    info("")
+                    info("---- 日志结束 ----")
+                    return
+        now = int(time.time() - t0)
+        if now - last_status >= 10:
+            last_status = now
+            info("    [%3ds] 当前 USB: %s" % (now, ", ".join(sorted(cur)) if cur else "(无)"))
+        time.sleep(1.5)
+    info("---- 监视结束（%d 秒）----" % timeout)
+    info("    最终 USB 设备: %s" % (", ".join(sorted(prev)) if prev else "(无)"))
+    if "1337:0042" in prev:
+        info("[!] U-Boot 的 1337:0042 始终存在：内核没有复位 USB 控制器（大概率没跑到 USB 驱动初始化）")
+    elif saw_uboot_gone:
+        info("[*] 1337:0042 已消失，但没有出现 0525:a4a7：内核动了 USB 但 gadget 未枚举")
 
 
 # ---------------------------------------------------------------------------
@@ -513,6 +613,8 @@ def main(argv=None):
         # ---- step 4: bootm ------------------------------------------------
         info("")
         info("---- 步骤 4/4: bootm 0x%08X ----" % args.load_addr)
+        base_usb = usb_present()
+        info("    bootm 前 USB 设备: %s" % (", ".join(sorted(base_usb)) if base_usb else "(未枚举)"))
         ser.write(("bootm 0x%08X\r" % args.load_addr).encode())
         buf, hit = read_until(ser, [b"Starting kernel", b"Transferring control", b"## Application terminated",
                                     b"ERROR", b"Bad Magic", b"=> "], timeout=25.0, echo=True)
@@ -526,12 +628,13 @@ def main(argv=None):
             info("    可用 SSH/Web 验证；若 60 秒内没有任何反应，说明内核在该配置下启动失败。")
             info("    恢复方法：拔掉 USB、给设备断电再上电 —— flash 未改动，原厂系统会正常启动。")
             info("=" * 70)
-            if args.debug_log:
-                try:
-                    ser.close()
-                except Exception:
-                    pass
-                capture_debug_log(args.debug_log, args.debug_log_timeout, args.debug_log_seconds)
+            try:
+                ser.close()
+            except Exception:
+                pass
+            watch_after_boot(base_usb, args.debug_log,
+                             args.debug_log_timeout if args.debug_log else 60,
+                             args.debug_log_seconds)
         elif "ERROR" in txt or "Bad Magic" in txt or "Application terminated" in txt:
             info("[!] bootm 失败，输出见上。设备仍由 U-Boot 控制，可重试或断电恢复。")
             return 1

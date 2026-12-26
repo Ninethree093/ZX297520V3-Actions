@@ -201,6 +201,73 @@ if "TTBCR.EAE" not in s and anchor in s:
 else:
     print("WARN: cpu.c anchor missing or already patched")
 
+# 3d) handoff parity with the stock loader + pre-jump diagnostics ----------
+# Stock U-Boot (announce_and_cleanup) only calls udc_disconnect() and
+# cleanup_before_linux(): it never tears devices down.  Mainline bootm calls
+# dm_remove_devices_active() which invokes remove() on every active device
+# (usb@1500000 -> usb_del_gadget_udc + phy shutdown, serial, timer, clocks),
+# changing the hardware state the vendor kernel is handed.  Drop that call so
+# the handoff matches the stock loader, and dump the final CPU state, the
+# ATAG words, the kernel entry word and the shared hw-spinlock registers
+# (ZX_MATRIX_CRM + 0x170..0x17c) right before the jump; clear any stale lock
+# bit so the kernel's early hw_spin_lock() in zx29_clock_init()/pcu_init()
+# cannot spin forever.
+p = os.path.join(src, "arch/arm/lib/bootm.c")
+s = open(p, "r", encoding="utf-8").read()
+if "zx297520v3: keep devices alive" not in s:
+    old = "\tdm_remove_devices_active();\n"
+    if old in s:
+        s = s.replace(old,
+                      "\t/* zx297520v3: keep devices alive - match the stock loader handoff */\n",
+                      1)
+        print("patched bootm.c: dm_remove_devices_active() dropped")
+    else:
+        print("WARN: dm_remove_devices_active() call not found")
+anchor = "\t\tkernel_entry(0, machid, r2);\n"
+diag = r'''		{
+		unsigned int v_sctlr, v_ttbcr, v_ttbr0, v_ttbr1, v_dacr, v_vbar;
+		unsigned int v_cpacr, v_midr, v_l0, v_l1, v_l2, v_l3, v_atag0, v_k0;
+
+		asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r" (v_sctlr));
+		asm volatile("mrc p15, 0, %0, c2, c0, 2" : "=r" (v_ttbcr));
+		asm volatile("mrc p15, 0, %0, c2, c0, 0" : "=r" (v_ttbr0));
+		asm volatile("mrc p15, 0, %0, c2, c0, 1" : "=r" (v_ttbr1));
+		asm volatile("mrc p15, 0, %0, c3, c0, 0" : "=r" (v_dacr));
+		asm volatile("mrc p15, 0, %0, c12, c0, 0" : "=r" (v_vbar));
+		asm volatile("mrc p15, 0, %0, c1, c0, 2" : "=r" (v_cpacr));
+		asm volatile("mrc p15, 0, %0, c0, c0, 0" : "=r" (v_midr));
+		v_l0 = *(volatile unsigned int *)0x01306170UL;
+		v_l1 = *(volatile unsigned int *)0x01306174UL;
+		v_l2 = *(volatile unsigned int *)0x01306178UL;
+		v_l3 = *(volatile unsigned int *)0x0130617CUL;
+		v_atag0 = *(volatile unsigned int *)(unsigned long)r2;
+		v_k0 = *(volatile unsigned int *)(unsigned long)kernel_entry;
+		printf("zx pre-jump: SCTLR=%08x TTBCR=%08x TTBR0=%08x TTBR1=%08x\n",
+		       v_sctlr, v_ttbcr, v_ttbr0, v_ttbr1);
+		printf("zx pre-jump: DACR=%08x VBAR=%08x CPACR=%08x MIDR=%08x\n",
+		       v_dacr, v_vbar, v_cpacr, v_midr);
+		printf("zx pre-jump: r2=%08x [r2]=%08x [ep]=%08x\n",
+		       (unsigned int)r2, v_atag0, v_k0);
+		printf("zx pre-jump: hwlock %08x %08x %08x %08x\n",
+		       v_l0, v_l1, v_l2, v_l3);
+		if (v_l0 & 1)
+			*(volatile unsigned int *)0x01306170UL = v_l0 & ~1u;
+		if (v_l1 & 1)
+			*(volatile unsigned int *)0x01306174UL = v_l1 & ~1u;
+		if (v_l2 & 1)
+			*(volatile unsigned int *)0x01306178UL = v_l2 & ~1u;
+		if (v_l3 & 1)
+			*(volatile unsigned int *)0x0130617CUL = v_l3 & ~1u;
+	}
+'''
+if "zx pre-jump" not in s and anchor in s:
+    s = s.replace(anchor, diag + anchor, 1)
+    open(p, "w", encoding="utf-8", newline="").write(s)
+    print("patched bootm.c: pre-jump CPU/hwlock diagnostics added")
+else:
+    print("WARN: bootm.c jump anchor missing or already patched")
+open(p, "w", encoding="utf-8", newline="").write(s)
+
 # 4) default env -----------------------------------------------------------
 bootargs = ("root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600 "
             "no_console_suspend mtdparts=spi-nor-dt:32k@0x0(zloader),"
