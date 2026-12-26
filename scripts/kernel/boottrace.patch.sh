@@ -189,4 +189,105 @@ if "zx_bt_pulse" not in s:
     open(p, "w", encoding="latin-1", newline="").write(s)
 else:
     print("WARN: main.c already has zx_bt_pulse")
+
+# ---- 5) pcu.c: sub-step pulses inside pcu_init / pcu_int_set_type --------
+p = os.path.join(src, "arch/arm/mach-zx297520v3/pcu.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_pulse" not in s:
+    hdr_old = ('void pcu_int_set_type(PCU_INT_INDEX pcu_index,unsigned int type)\n'
+               '{\n')
+    hdr_new = ('void pcu_int_set_type(PCU_INT_INDEX pcu_index,unsigned int type)\n'
+               '{\n'
+               '\textern void zx_bt_pulse(void);\n'
+               '\tstatic int zx_bt_stage;\n')
+    assert hdr_old in s, "pcu.c: pcu_int_set_type header anchor missing"
+    s = s.replace(hdr_old, hdr_new, 1)
+    old = ('\tpcu_split_int_type(type, &level, &pol);\n'
+           '\t\n'
+           '\treg_spin_lock();\n'
+           '    /* set level*/\n'
+           '\tzx_wrie_bit(pcu_info[index].int_type_reg.reg_addr, \n'
+           '\t\t\t\tpcu_info[index].int_type_reg.reg_bit_offset,\n'
+           '\t\t\t\tlevel); \n'
+           '\t\n'
+           '\t/* set polarity */\n'
+           '\tzx_wrie_bit(pcu_info[index].int_pol_reg.reg_addr,\n'
+           '\t\t\t\tpcu_info[index].int_pol_reg.reg_bit_offset, \n'
+           '\t\t\t\tpol);\n'
+           '\treg_spin_unlock();\n'
+           '\n'
+           '    pcu_int_clear(pcu_index);\t\n'
+           '}\t\n')
+    new = ('\tpcu_split_int_type(type, &level, &pol);\n'
+           '\tif (!zx_bt_stage) zx_bt_pulse();\t/* pcu A: before reg_spin_lock */\n'
+           '\t\n'
+           '\treg_spin_lock();\n'
+           '\tif (!zx_bt_stage) zx_bt_pulse();\t/* pcu B: lock acquired */\n'
+           '    /* set level*/\n'
+           '\tzx_wrie_bit(pcu_info[index].int_type_reg.reg_addr, \n'
+           '\t\t\t\tpcu_info[index].int_type_reg.reg_bit_offset,\n'
+           '\t\t\t\tlevel); \n'
+           '\t\n'
+           '\t/* set polarity */\n'
+           '\tzx_wrie_bit(pcu_info[index].int_pol_reg.reg_addr,\n'
+           '\t\t\t\tpcu_info[index].int_pol_reg.reg_bit_offset, \n'
+           '\t\t\t\tpol);\n'
+           '\tif (!zx_bt_stage) zx_bt_pulse();\t/* pcu C: after bit writes */\n'
+           '\treg_spin_unlock();\n'
+           '\tif (!zx_bt_stage) zx_bt_pulse();\t/* pcu D: after unlock */\n'
+           '\n'
+           '    pcu_int_clear(pcu_index);\t\n'
+           '\tif (!zx_bt_stage) { zx_bt_pulse(); zx_bt_stage = 1; }\t/* pcu E: set_type done */\n'
+           '}\t\n')
+    assert old in s, "pcu.c: pcu_int_set_type anchor missing"
+    s = s.replace(old, new, 1)
+
+    old = ('void __init pcu_init(void)\n'
+           '{\n'
+           '\tint i = 0;\n'
+           '\t\n'
+           '    pr_info("[PCU] PCU_INIT begin.\\n");\n'
+           '\n'
+           '\t/*set default int type/pol, and clear fake int*/\n'
+           '\tfor(i=0; i<ARRAY_SIZE(pcu_info); i++)\n'
+           '\t{\n'
+           '\t\tif(!irq_type_valid(pcu_info[i].irq_type))\n'
+           '\t\t\tcontinue;\n'
+           '\t\t\n'
+           '\t\tpcu_int_set_type(pcu_info[i].index, pcu_info[i].irq_type);\n'
+           '\t}\n'
+           '\n'
+           '\tpm_pcu_init();\n'
+           '\n'
+           '    pr_info("[PCU] PCU_INIT end.\\n");\n'
+           '}\n')
+    new = ('void __init pcu_init(void)\n'
+           '{\n'
+           '\textern void zx_bt_pulse(void);\n'
+           '\tint i = 0;\n'
+           '\t\n'
+           '    pr_info("[PCU] PCU_INIT begin.\\n");\n'
+           '\tzx_bt_pulse();\t/* pcu F: entered pcu_init */\n'
+           '\n'
+           '\t/*set default int type/pol, and clear fake int*/\n'
+           '\tfor(i=0; i<ARRAY_SIZE(pcu_info); i++)\n'
+           '\t{\n'
+           '\t\tif(!irq_type_valid(pcu_info[i].irq_type))\n'
+           '\t\t\tcontinue;\n'
+           '\t\t\n'
+           '\t\tpcu_int_set_type(pcu_info[i].index, pcu_info[i].irq_type);\n'
+           '\t}\n'
+           '\tzx_bt_pulse();\t/* pcu G: loop finished */\n'
+           '\n'
+           '\tpm_pcu_init();\n'
+           '\tzx_bt_pulse();\t/* pcu H: pm_pcu_init done */\n'
+           '\n'
+           '    pr_info("[PCU] PCU_INIT end.\\n");\n'
+           '}\n')
+    assert old in s, "pcu.c: pcu_init anchor missing"
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched pcu.c: pcu_init/pcu_int_set_type sub-step pulses")
+else:
+    print("WARN: pcu.c already has zx_bt_pulse")
 PYEOF
