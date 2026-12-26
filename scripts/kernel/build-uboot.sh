@@ -237,6 +237,9 @@ anchor = "\t\tkernel_entry(0, machid, r2);\n"
 diag = r'''		{
 		unsigned int v_sctlr, v_ttbcr, v_ttbr0, v_ttbr1, v_dacr, v_vbar;
 		unsigned int v_cpacr, v_midr, v_l0, v_l1, v_l2, v_l3, v_atag0, v_k0, v_gicd;
+		unsigned int v_r170, v_r174, v_r178, v_r17c, v_cksel, v_ckdiv;
+		unsigned int v_low0, v_low1, v_lowsum, v_lownz;
+		volatile unsigned int *v_p;
 
 		asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r" (v_sctlr));
 		asm volatile("mrc p15, 0, %0, c2, c0, 2" : "=r" (v_ttbcr));
@@ -262,6 +265,29 @@ diag = r'''		{
 		       (unsigned int)r2, v_atag0, v_k0);
 		printf("zx pre-jump: hwlock %08x %08x %08x %08x\n",
 		       v_l0, v_l1, v_l2, v_l3);
+		v_r170 = *(volatile unsigned int *)0x013B170UL;
+		v_r174 = *(volatile unsigned int *)0x013B174UL;
+		v_r178 = *(volatile unsigned int *)0x013B178UL;
+		v_r17c = *(volatile unsigned int *)0x013B17CUL;
+		v_cksel = *(volatile unsigned int *)0x013B03CUL;
+		v_ckdiv = *(volatile unsigned int *)0x013B048UL;
+		printf("zx extra: CRM+170=%08x +174=%08x +178=%08x +17c=%08x\n",
+		       v_r170, v_r174, v_r178, v_r17c);
+		printf("zx extra: RM_MOD_CLKSEL=%08x RM_MOD_CLKDIV=%08x\n",
+		       v_cksel, v_ckdiv);
+		v_lowsum = 0;
+		v_lownz = 0;
+		for (v_p = (volatile unsigned int *)0x20000000UL;
+		     v_p < (volatile unsigned int *)0x20440000UL; v_p++) {
+			unsigned int v_w = *v_p;
+			v_lowsum += v_w;
+			if (v_w)
+				v_lownz++;
+		}
+		v_low0 = *(volatile unsigned int *)0x20000000UL;
+		v_low1 = *(volatile unsigned int *)0x20400000UL;
+		printf("zx extra: lowddr sum=%08x nz=%u w@20000000=%08x w@20400000=%08x\n",
+		       v_lowsum, v_lownz, v_low0, v_low1);
 		if (v_l0 & 1)
 			*(volatile unsigned int *)0x01306170UL = v_l0 & ~1u;
 		if (v_l1 & 1)
