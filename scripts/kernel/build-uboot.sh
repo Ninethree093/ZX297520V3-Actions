@@ -226,7 +226,7 @@ if "zx297520v3: keep devices alive" not in s:
 anchor = "\t\tkernel_entry(0, machid, r2);\n"
 diag = r'''		{
 		unsigned int v_sctlr, v_ttbcr, v_ttbr0, v_ttbr1, v_dacr, v_vbar;
-		unsigned int v_cpacr, v_midr, v_l0, v_l1, v_l2, v_l3, v_atag0, v_k0;
+		unsigned int v_cpacr, v_midr, v_l0, v_l1, v_l2, v_l3, v_atag0, v_k0, v_gicd;
 
 		asm volatile("mrc p15, 0, %0, c1, c0, 0" : "=r" (v_sctlr));
 		asm volatile("mrc p15, 0, %0, c2, c0, 2" : "=r" (v_ttbcr));
@@ -242,6 +242,8 @@ diag = r'''		{
 		v_l3 = *(volatile unsigned int *)0x0130617CUL;
 		v_atag0 = *(volatile unsigned int *)(unsigned long)r2;
 		v_k0 = *(volatile unsigned int *)(unsigned long)kernel_entry;
+		v_gicd = *(volatile unsigned int *)0x0F2000000UL;
+		printf("zx pre-jump: GICD_CTLR=%08x\n", v_gicd);
 		printf("zx pre-jump: SCTLR=%08x TTBCR=%08x TTBR0=%08x TTBR1=%08x\n",
 		       v_sctlr, v_ttbcr, v_ttbr0, v_ttbr1);
 		printf("zx pre-jump: DACR=%08x VBAR=%08x CPACR=%08x MIDR=%08x\n",
@@ -279,6 +281,28 @@ if "zx pre-jump" not in s and anchor in s:
 else:
     print("WARN: bootm.c jump anchor missing or already patched")
 open(p, "w", encoding="utf-8", newline="").write(s)
+
+# 3e) keep the BootROM GIC/SCR state the vendor 3.4 kernel expects ----------
+# zx_gic_secure_setup() (stefand/gic, meant for mainline GICv3 kernels) writes
+# GICD_CTLR = ARE_NS|DS, SCR_EL3.NS=1, ICC_SRE and PPI modes.  The vendor 3.4
+# kernel however drives a GICv2-style driver: it writes GICD_CTLR=1 and reads
+# IAR/EOI from the memory-mapped GICC at 0x02900000, and never touches ICC_SRE
+# or the ICC_* system registers.  With DS=1 ARE_NS is RAO/WI, so the vendor
+# driver can never get back to legacy routing: no timer IRQ reaches the CPU and
+# the kernel hangs in calibrate_delay() right after local_irq_enable().  The
+# stock loader never touches the GIC at all, so skip the setup.
+p = os.path.join(src, "board/zx/zx297520v3/zx297520v3.c")
+s = open(p, "r", encoding="utf-8").read()
+old = "\tzx_gic_secure_setup();\n"
+new = ("\t/* zx297520v3: keep BootROM GIC/SCR state for the vendor 3.4 kernel"
+       " (see build-uboot.sh 3e) */\n"
+       "\t/* zx_gic_secure_setup(); */\n")
+if "keep BootROM GIC/SCR state" not in s and old in s:
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="utf-8", newline="").write(s)
+    print("patched board: zx_gic_secure_setup() skipped for vendor kernel")
+else:
+    print("WARN: zx_gic_secure_setup call not found or already patched")
 
 # 4) default env -----------------------------------------------------------
 bootargs = ("root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600 "
