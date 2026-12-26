@@ -110,6 +110,67 @@ if "bi_arch_number" not in s:
 else:
     print("board already patched")
 
+# 3b) board_prep_linux: fix ATAG_MEM to the vendor kernel's PHYS_OFFSET -----
+# Vendor kernel: PLAT_PHYS_OFFSET = 0x20440000 (ram_base_config_7520v3.h) and
+# usable RAM is 0x20440000 + 0x01BC0000 = 0x22000000; the hole below is
+# PHYCODE (0x20000000, 3M) / MODEM (0x20300000, 1.25M) shared DDR.  Stock
+# bootm's setup_memory_tags passes start = sys_ddr_kernel_start (= entry -
+# 0x8000 = 0x20440000) and size = g_sys_kernel_sdram_size (0x01BC0000).
+# Mainline U-Boot writes bi_dram = 0x20000000+0x2000000, i.e. a bank starting
+# BELOW PLAT_PHYS_OFFSET: with !CONFIG_ARM_PATCH_PHYS_VIRT the kernel maps
+# lowmem from 0x20440000 only, so bootmem/mem_map hits PFNs below PHYS_OFFSET
+# and dies silently before console_init.  board_prep_linux() runs right after
+# boot_prep_linux() wrote the tags, so patch ATAG_MEM in place and dump the
+# final tag list (stock bootm prints "===chiid=...,boot_params=..." instead).
+prep_fn = r'''
+/*
+ * Fix up the ATAG_MEM tag for the vendor 3.4 kernel and dump all ATAGs.
+ * See build-uboot.sh (3b) for the memory layout rationale.
+ */
+void board_prep_linux(struct bootm_headers *images)
+{
+	struct tag *t = (struct tag *)gd->bd->bi_boot_params;
+
+	printf("ATAG dump @ 0x%lx:\n", (ulong)t);
+	while (t->hdr.size) {
+		switch (t->hdr.tag) {
+		case ATAG_CORE:
+			t->u.core.flags = 0x1;
+			t->u.core.pagesize = 0x1000;
+			printf("  core    flags=0x%x pagesize=0x%x rootdev=0x%x\n",
+			       t->u.core.flags, t->u.core.pagesize,
+			       t->u.core.rootdev);
+			break;
+		case ATAG_MEM:
+			t->u.mem.start = 0x20440000UL;
+			t->u.mem.size = 0x01BC0000UL;
+			printf("  mem     start=0x%x size=0x%x\n",
+			       t->u.mem.start, t->u.mem.size);
+			break;
+		case ATAG_CMDLINE:
+			printf("  cmdline: %s\n", t->u.cmdline.cmdline);
+			break;
+		default:
+			printf("  tag 0x%08x size=%d\n",
+			       t->hdr.tag, t->hdr.size);
+			break;
+		}
+		t = tag_next(t);
+	}
+}
+'''
+p = os.path.join(src, "board/zx/zx297520v3/zx297520v3.c")
+s = open(p, "r", encoding="utf-8").read()
+if "board_prep_linux" not in s:
+    if "#include <image.h>" not in s:
+        s = s.replace("#include <dm.h>\n",
+                      "#include <dm.h>\n#include <image.h>\n#include <asm/setup.h>\n", 1)
+    s = s.rstrip("\n") + "\n" + prep_fn
+    open(p, "w", encoding="utf-8", newline="").write(s)
+    print("patched board: board_prep_linux ATAG_MEM = 0x20440000+0x01BC0000")
+else:
+    print("board_prep_linux already present")
+
 # 4) default env -----------------------------------------------------------
 bootargs = ("root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600 "
             "no_console_suspend mtdparts=spi-nor-dt:32k@0x0(zloader),"
