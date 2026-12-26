@@ -1,6 +1,6 @@
 # ZX297520V3-Actions
 
-面向 **ZTE UZ901 随身 WiFi（ZX297520V3 / Cortex-A7 软浮点 / 8MB SPI NOR / Linux 3.4.110-rt140）** 的定制 rootfs 叠加层、工具链、刷机救砖手册与 GitHub Actions 构建流程。
+面向 **ZTE UZ901 随身 WiFi（ZX297520V3 / Cortex-A53 r0p4 运行在 AArch32、无 VFP/NEON / 8MB SPI NOR / Linux 3.4.110-rt140）** 的定制 rootfs 叠加层、工具链、刷机救砖手册与 GitHub Actions 构建流程。
 
 > 本仓库**不包含任何厂商二进制固件**（busybox、zte_ufi、内核、基带固件等均不在此仓库）。  
 > 仓库内容 = 我们新增/修改的脚本与 C 源码 + 打包脚本 + 刷机文档 + CI 流程。  
@@ -38,7 +38,8 @@
 │   ├── kernel-analysis.md        # Step 0：从 imagefs 还原内核、配置推断（无 MODULES / 无 IKCONFIG / 有 zram+swap）
 │   ├── uz901-toolbox.md          # uz901 命令完整用法
 │   ├── p2-kernel-evaluation.md   # Step 4：自编内核可行性评估（P2）
-│   └── p2-kernel-build.md        # Step 4：P2 自编内核构建记录（2026-12-25 已打通编译+打包）
+│   ├── p2-kernel-build.md        # Step 4：P2 自编内核构建记录（2026-12-25 已打通编译+打包）
+│   └── ramboot-debug.md          # RAM 引导真机排障记录（2026-12-26：ATAG/PHYS_OFFSET/TTBCR/VBAR/GIC）
 ├── tools/desktop/                # 桌面双击入口：UZ901救砖.bat + 使用说明.txt + zx_rescue.py 副本
 ├── overlay/                      # 叠加到原厂 rootfs 的文件（路径与 squashfs 内一致）
 │   ├── etc/dnsmasq.conf
@@ -59,7 +60,13 @@
     ├── mk_hosts_block.py         # AdAway hosts → 紧凑 hosts.block
     ├── adaway-hosts.txt          # AdAway 默认列表快照（CC-BY 3.0）
     ├── zx_rescue.py              # 一键救砖/刷机脚本（内嵌 openloader + uboot_failsafe，单文件可分享）
-    └── flash_failsafe.py         # 早期刷写脚本：只通过 RNDIS Web 接口刷写 rootfs
+    ├── flash_failsafe.py         # 早期刷写脚本：只通过 RNDIS Web 接口刷写 rootfs
+    └── kernel/                   # P2 内核构建 + RAM 引导测试
+        ├── build-kernel.sh       # 拉 linux-3.4 + gcc 4.9.2 → Image/uImage/cpuap_*.lzma
+        ├── build-uboot.sh        # 构建 UZ901 安全版 mainline U-Boot（ATAG/PHYS_OFFSET/VBAR/GIC 修补）
+        ├── ramboot_test.py       # BootROM→U-Boot→loady/YMODEM→bootm 真机测试（不写 flash）
+        ├── pack_cpuap.py / autostub.py / cpko_stub.c / uz901_8m*.fragment / include/
+        └── cpuap_hdr_384.bin
 ```
 
 ---
@@ -119,7 +126,7 @@ python scripts/zx_rescue.py self-test      # 离线自检（CI 也会跑）
 
 ## 关键事实（实测）
 
-- 设备：ZTE UZ901 V1.6，ZX297520V3（Cortex-A7 r0p4，`swp half thumb fastmult edsp tls`，**无 VFP/NEON**，单核 UP），RAM 22,116KB，SPI NOR 8MB（ZD25LQ64ATIG）。
+- 设备：ZTE UZ901 V1.6，ZX297520V3（**Cortex-A53 r0p4，MIDR `0x410fd034`**，仅运行在 AArch32 模式、单核、**无 EL2 / 无 VFP/NEON**；硬件为 GICv3，但原厂 3.4 内核使用 GICv2 风格驱动：GICD `0xF2000000`、GICC `0x02900000`），RAM 22,116KB，SPI NOR 8MB（ZD25LQ64A）。
 - 分区：`zloader 32K @0x0` / `nvrofs 224K @0x8000` / `uboot 160K @0x40000` / `imagefs 4224K @0x68000` / `rootfs 3168K @0x488000` / `userdata 384K @0x7A0000`。
 - rootfs：squashfs 4.0 + XZ（必须 `-Xbcj armthumb`，flags `0x106e0`），只读；`/etc_rw -> /mnt/userdata/etc_rw`（jffs2 可写，余量很小）；`/tmp` tmpfs。
 - 内核：`3.4.110-rt140 #2 PREEMPT RT`，gcc 4.9.4 (Buildroot 2015.08.1-svn2614)；uImage 头名 `Linux-3.4.110-rt140`，原始 ARM Image 5,788,340 字节（加载地址 `0x20448000`）；**无 CONFIG_MODULES、无 IKCONFIG、无 KALLSYMS**，全部内建（详见 `docs/kernel-analysis.md`）。

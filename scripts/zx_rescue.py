@@ -10,7 +10,7 @@ uboot_failsafe Web 界面 -> 写入 flash"的救砖流程封装成一个可单�
 
 适用设备范围
 ------------
-  * 主验证设备：UZ901 随身 WiFi (主板 V1.6)，SoC ZX297520V3 (Cortex-A7)，
+  * 主验证设备：UZ901 随身 WiFi (主板 V1.6)，SoC ZX297520V3（Cortex-A53 r0p4，AArch32 模式、无 VFP/NEON），
     8MB SPI NOR (ZD25LQ64A)，32MB RAM，6 分区 (zloader / nvrofs / uboot /
     imagefs / rootfs / userdata)。
   * 兼容范围：其它 ZX297520V3 + SPI NOR 的 ZTE 设备，只要 BootROM 下载协议
