@@ -7,10 +7,21 @@ name: uboot-ramboot
 
 on:
   workflow_dispatch:
+    inputs:
+      handoff:
+        description: 'Early handoff variant: full / no-actlr / no-arch-timer / minimal'
+        required: false
+        default: full
+        type: choice
+        options:
+          - full
+          - no-actlr
+          - no-arch-timer
+          - minimal
 
 jobs:
   uboot:
-    name: 构建 U-Boot RAM 引导测试版（ZX297520V3 / 32MB / USB ACM）
+    name: U-Boot RAM 引导（ZX297520V3 / 32MB / USB ACM / handoff=${{ inputs.handoff || 'full' }}）
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -25,12 +36,13 @@ jobs:
         env:
           OUT: ${{ github.workspace }}/out-uboot
           WORK: ${{ github.workspace }}/uboot-work
+          UBOOT_HANDOFF: ${{ inputs.handoff || 'full' }}
         run: bash scripts/kernel/build-uboot.sh
 
       - name: 上传产物
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: uz901-uboot-ramboot
+          name: uz901-uboot-ramboot-${{ inputs.handoff || 'full' }}
           path: out-uboot/
           if-no-files-found: error

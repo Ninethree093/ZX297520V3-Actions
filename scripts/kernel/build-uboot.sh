@@ -29,6 +29,16 @@ RAM_SIZE="${RAM_SIZE:-0x2000000}"
 # bi_boot_params = (entry - 0x8000) + 0x100 -> ATAGs at 0x20440100
 ATAG_ADDR="${ATAG_ADDR:-0x20440100}"
 CROSS="${CROSS:-arm-none-eabi-}"
+# Early handoff experiment variants (see docs/ramboot-debug.md 4.1):
+#   full          - current build, keep all board_early_init_f writes
+#   no-actlr      - skip ACTLR bit writes (c1,c1,2 bit10|11; c1,c1,0 bit10)
+#   no-arch-timer - skip CNTFRQ + CNTP_CTL writes (keeps timer mux/div)
+#   minimal       - skip ACTLR + CNTFRQ/CNTP_CTL + timer mux/div writes
+HANDOFF="${UBOOT_HANDOFF:-full}"
+case "$HANDOFF" in
+  full|no-actlr|no-arch-timer|minimal) ;;
+  *) echo "ERROR: invalid UBOOT_HANDOFF='$HANDOFF' (full|no-actlr|no-arch-timer|minimal)" >&2; exit 2 ;;
+esac
 
 mkdir -p "$OUT" "$WORK"
 if [ ! -d "$WORK/src/.git" ]; then
@@ -39,13 +49,13 @@ fi
 SRC="$WORK/src"
 echo "== u-boot source: $(git -C "$SRC" log -1 --format='%h %cs %s' 2>/dev/null || echo unknown)"
 
-echo "== patching defconfig / dts / board / env"
-python3 - "$SRC" "$TEXT_BASE" "$RAM_SIZE" "$ATAG_ADDR" <<'PYEOF'
+echo "== patching defconfig / dts / board / env (handoff=$HANDOFF)"
+python3 - "$SRC" "$TEXT_BASE" "$RAM_SIZE" "$ATAG_ADDR" "$HANDOFF" <<'PYEOF'
 import os
 import re
 import sys
 
-src, text_base, ram_size, atag_addr = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
+src, text_base, ram_size, atag_addr, handoff = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 
 # 1) defconfig -------------------------------------------------------------
 p = os.path.join(src, "configs/zx297520v3_defconfig")
@@ -304,6 +314,87 @@ if "keep BootROM GIC/SCR state" not in s and old in s:
 else:
     print("WARN: zx_gic_secure_setup call not found or already patched")
 
+# 3f) early handoff experiment variants --------------------------------
+# The vendor 3.4 kernel is normally entered from the stock 2011 U-Boot, which
+# does not touch ACTLR / CNTFRQ / CNTP_CTL / the timer mux.  Mainline U-Boot's
+# board_early_init_f() does.  These switches allow building control images that
+# progressively drop those writes to see which one disturbs the vendor kernel
+# (see docs/ramboot-debug.md 4.1):
+#   no-actlr      -> skip only the ACTLR bit writes
+#   no-arch-timer -> skip CNTFRQ and CNTP_CTL (the timer mux/div writes stay)
+#   minimal       -> skip ACTLR, CNTFRQ/CNTP_CTL and the timer mux/div writes
+p = os.path.join(src, "board/zx/zx297520v3/zx297520v3.c")
+s = open(p, "r", encoding="utf-8").read()
+
+# Always identify the variant on the USB console.
+banner_anchor = '\tprintf("CPU running at %lu MHz\\n", clk_get_rate(&clk) / 1000000);\n'
+banner_line = ('\tprintf("CPU running at %lu MHz\\n", clk_get_rate(&clk) / 1000000);\n'
+               '\t/* handoff-mode-banner */\n'
+               '\tprintf("handoff mode: ' + handoff + '\\n");\n')
+if "handoff-mode-banner" not in s and banner_anchor in s:
+    s = s.replace(banner_anchor, banner_line, 1)
+    print("patched board: handoff mode banner = %s" % handoff)
+else:
+    print("WARN: handoff banner anchor missing or already patched")
+
+if handoff in ("no-actlr", "minimal"):
+    old_actlr = (
+        '\t// allow non-secure access\n'
+        '\tasm volatile("mrc p15, 0, %0, c1, c1, 2" : "=r" (val));\n'
+        '\tval |= BIT(10) | BIT(11);\n'
+        '\tasm volatile("mcr p15, 0, %0, c1, c1, 2" : : "r" (val));\n'
+        '\n'
+        '\tasm volatile("mrc p15, 0, %0, c1, c1, 0" : "=r" (val));\n'
+        '\tval |= BIT(10);\n'
+        '\tasm volatile("mcr p15, 0, %0, c1, c1, 0" : : "r" (val));\n'
+    )
+    if old_actlr in s:
+        s = s.replace(old_actlr,
+                      '\t/* handoff mode: ACTLR bit writes skipped (stock loader does not set them) */\n',
+                      1)
+        print("patched board: ACTLR writes skipped")
+    else:
+        print("WARN: ACTLR block not found (already patched?)")
+
+if handoff in ("no-arch-timer", "minimal"):
+    old_cntfrq = (
+        '\t// setup arch timer:\n'
+        '\t// setup frequency\n'
+        '\tval = CFG_SYS_HZ_CLOCK;\n'
+        '\tasm volatile("mcr p15, 0, %0, c14, c0, 0" : : "r" (val));\n'
+    )
+    old_cntp = (
+        '\t// just in case phys timer is not started\n'
+        '\tval = 1;\n'
+        '\tasm volatile("mcr p15, 0, %0, c14, c2, 1" : : "r" (val));\n'
+    )
+    if old_cntfrq in s:
+        s = s.replace(old_cntfrq, '\t/* handoff mode: CNTFRQ write skipped */\n', 1)
+        print("patched board: CNTFRQ write skipped")
+    else:
+        print("WARN: CNTFRQ block not found (already patched?)")
+    if old_cntp in s:
+        s = s.replace(old_cntp, '\t/* handoff mode: CNTP_CTL write skipped */\n', 1)
+        print("patched board: CNTP_CTL write skipped")
+    else:
+        print("WARN: CNTP_CTL block not found (already patched?)")
+
+if handoff == "minimal":
+    old_mux = (
+        '\twritel_relaxed(readl_relaxed(RM_MOD_CLKSEL) | RM_TIMER_SEL, RM_MOD_CLKSEL);\n'
+        '\twritel_relaxed((readl_relaxed(RM_MOD_CLKDIV) & (~0xf)) | RM_TIMER_DIV1, RM_MOD_CLKDIV);\n'
+        '\n'
+    )
+    if old_mux in s:
+        s = s.replace(old_mux, '\t/* handoff mode: timer mux/div writes skipped */\n', 1)
+        print("patched board: timer mux/div writes skipped")
+    else:
+        print("WARN: timer mux/div block not found (already patched?)")
+    # keep 'val' used so -Wunused-but-set-variable does not fire
+    s = s.replace('\tint val;\n', '\tint val = 0;\n\n\t(void)val;\n', 1)
+
+open(p, "w", encoding="utf-8", newline="").write(s)
+
 # 4) default env -----------------------------------------------------------
 bootargs = ("root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600 "
             "no_console_suspend mtdparts=spi-nor-dt:32k@0x0(zloader),"
@@ -341,6 +432,7 @@ cp u-boot.bin u-boot.map .config "$OUT/"
   echo "TEXT_BASE      : $TEXT_BASE"
   echo "RAM_SIZE       : $RAM_SIZE"
   echo "ATAG_ADDR      : $ATAG_ADDR (bi_boot_params)"
+  echo "handoff mode   : $HANDOFF"
   echo "compiler       : $(${CROSS}gcc --version | head -1)"
   echo "u-boot.bin size: $(stat -c %s u-boot.bin) bytes"
   echo "u-boot.bin sha256: $(sha256sum u-boot.bin | cut -d' ' -f1)"

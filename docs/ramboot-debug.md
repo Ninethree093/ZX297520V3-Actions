@@ -86,8 +86,25 @@
 1. 先看 `zx pre-jump: GICD_CTLR` 与其余 `zx pre-jump:` 打印，确认新 U-Boot 交接状态与 12-26 前一致（除 GIC 外）。
 2. **接入 1.8V USB-TTL 到主板 UART 焊盘（`ttyS1`，1.8V TTL，不可用 5V）** 抓内核串口日志——这是目前
    最快看到内核卡点的方式；或给调试内核加 UART 早期输出（`earlyprintk`/DEBUG_LL 级别）。
-3. 若仍无输出，尝试逐个移除 `board_early_init_f()` 对 `ACTLR`/`CNTFRQ`/`CNTP_CTL` 的写入，对照原厂
-   loader 状态；也可用最小裸机 stub 经 `bootm`/`go` 验证交接后的 CPU/内存/GIC 状态。
+3. 若仍无输出，用 `build-uboot.sh` 的 **handoff 变体**逐个排除 `board_early_init_f()` 的写入（均保留
+   GIC 跳过、VBAR 恢复、ATAG/PHYS_OFFSET 修正）：
+
+   | `UBOOT_HANDOFF` / workflow input `handoff` | 跳过的写入 | 目的 |
+   |---|---|---|
+   | `full`（默认） | 无（当前基线） | 与 `u-boot.bin`（`07d2d1af…`）对照 |
+   | `no-actlr` | ACTLR：`c1,c1,2` bit10\|11、`c1,c1,0` bit10 | 验证非安全定时器访问位是否影响厂商内核 |
+   | `no-arch-timer` | `CNTFRQ=26MHz`（`c14,c0,0`）、`CNTP_CTL=1`（`c14,c2,1`） | 验证架构定时器写入；保留 timer mux/div |
+   | `minimal` | 以上全部 + `RM_MOD_CLKSEL`/`RM_MOD_CLKDIV` | `board_early_init_f()` 不写任何寄存器，最接近原厂 loader |
+
+   构建方式：
+   - GitHub Actions → **uboot-ramboot** → Run workflow → 选择 `handoff`；产物 artifact 为
+     `uz901-uboot-ramboot-<mode>`，`provenance.txt` 会记录 `handoff mode`；启动时 U-Boot 的 USB 控制台
+     会打印 `handoff mode: <mode>` 以便确认当前镜像。
+   - 本地：`UBOOT_HANDOFF=no-actlr OUT=out-uboot sh scripts/kernel/build-uboot.sh`（需 `arm-none-eabi-gcc`）。
+   - **建议测试顺序**：`no-actlr` → `no-arch-timer` → `minimal`；每轮仍用 `uImage_dbg.bin`，观察
+     `0525:a4a7` 是否出现（若 `minimal` 下 U-Boot 自身 USB/计时异常，说明 timer mux/div 不能省，
+     单独回退该模式即可）。
+   - 也可用最小裸机 stub 经 `bootm`/`go` 验证交接后的 CPU/内存/GIC 状态。
 
 ## 5. 当前产物与恢复
 
@@ -101,6 +118,7 @@
 | `uImage_boot.bin` | 5,016,868 B | 自编内核（64B uImage + 5,016,804 B Image） |
 | `stock_uImage.bin` | 5,788,404 B | `8b15e909…715f1`，原厂对照内核 |
 | `backup_8M.bin` | 8,388,608 B | `67402c3d…d3a0`，整片备份 |
+| `u-boot_no-actlr.bin` / `_no-arch-timer.bin` / `_minimal.bin` | — | 若已从 Actions 构建，为 handoff 对照变体（以各自 `provenance.txt` 的 sha256 为准） |
 
 恢复：任何一轮失败后拔 USB、断电重上电即回原厂系统；需要刷回时用
 `python zx_rescue.py flash backup_8M.bin --part full --yes`（整片 8,388,608 B）或
