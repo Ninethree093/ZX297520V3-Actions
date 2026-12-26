@@ -1,0 +1,192 @@
+# ---------------------------------------------------------------------------
+# 3c. optional early-boot USB pulse trace (BOOT_TRACE=1)
+#     Every checkpoint calls zx_bt_pulse(): toggle DWC2 DCTL.SDIS (disconnect
+#     700 ms, reconnect 3000 ms).  The host counts USB detach events to learn
+#     how far the kernel got without a UART.  Reuses the same DWC2 register
+#     the bare-metal probe stub proved (0x01500804 -> kernel VA 0xf8700804).
+#     NOTE: none of these checkpoints run before zx29_map_io() has installed
+#     the peripheral iotable, because 0xf8700804 is unmapped until then.
+# ---------------------------------------------------------------------------
+#!/usr/bin/env bash
+# Applies BOOT_TRACE pulse-marker patches to a clean linux-3.4 tree.
+# Called by build-kernel.sh when BOOT_TRACE=1 (SRC=<tree>).
+set -euo pipefail
+SRC="${SRC:?SRC not set}"
+echo "== applying BOOT_TRACE=1 pulse-marker patches"
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+bt_c = r'''/*
+ * zx_boottrace.c - BOOT_TRACE build only.
+ *
+ * Emit one USB detach/attach pulse (DWC2 DCTL.SDIS, kernel VA 0xf8700804 =
+ * ZX_USB_BASE 0xf8700000 + 0x804) at each early-boot checkpoint.  The host
+ * counts the disconnect events; the total equals the index of the last
+ * checkpoint reached.  Requires zx29_map_io() to have run at least once
+ * (all call sites are at/after zx29_map_io / paging_init).
+ */
+#include <linux/kernel.h>
+#include <linux/io.h>
+#include <asm/div64.h>
+
+#define ZX_BT_DCTL_ADDR	0xf8700804UL
+#define ZX_BT_SDIS	(1u << 1)
+#define ZX_BT_OFF_MS	700
+#define ZX_BT_ON_MS	3000
+
+static inline unsigned long long zx_bt_cntpct(void)
+{
+	unsigned int lo, hi;
+
+	asm volatile("mrrc p15, 0, %0, %1, c14" : "=r" (lo), "=r" (hi));
+	return ((unsigned long long)hi << 32) | lo;
+}
+
+static unsigned int zx_bt_cntfrq(void)
+{
+	unsigned int v;
+
+	asm volatile("mrc p15, 0, %0, c14, c0, 0" : "=r" (v));
+	if (v == 0 || v > 200000000u)
+		v = 26000000u;
+	return v;
+}
+
+static void zx_bt_wait_ms(unsigned int ms)
+{
+	unsigned int freq = zx_bt_cntfrq();
+	unsigned long long ticks = freq;
+	unsigned long long t0;
+	unsigned int guard = 0;
+
+	do_div(ticks, 1000);
+	ticks *= ms;
+	t0 = zx_bt_cntpct();
+	while (zx_bt_cntpct() - t0 < ticks) {
+		if (++guard > 0x04000000u)
+			break;	/* counter stopped - don't spin forever */
+	}
+}
+
+void zx_bt_pulse(void)
+{
+	u32 v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
+
+	__raw_writel(v | ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
+	zx_bt_wait_ms(ZX_BT_OFF_MS);
+	v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
+	__raw_writel(v & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
+	zx_bt_wait_ms(ZX_BT_ON_MS);
+}
+'''
+p = os.path.join(src, "arch/arm/mach-zx297520v3/zx_boottrace.c")
+open(p, "w", encoding="utf-8", newline="\n").write(bt_c)
+print("wrote", p)
+
+mk = os.path.join(src, "arch/arm/mach-zx297520v3/Makefile")
+s = open(mk, encoding="latin-1").read()
+if "zx_boottrace.o" not in s:
+    s = s.rstrip("\n") + "\nobj-y += zx_boottrace.o\n"
+    open(mk, "w", encoding="latin-1", newline="").write(s)
+    print("patched mach Makefile: + zx_boottrace.o")
+else:
+    print("WARN: mach Makefile already has zx_boottrace.o")
+
+# ---- 1) io.c: right after iotable_init() inside zx29_map_io() ------------
+p = os.path.join(src, "arch/arm/mach-zx297520v3/io.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_pulse" not in s:
+    a = "void __init zx29_map_io(void)\n{\n"
+    assert a in s, "io.c: zx29_map_io anchor missing"
+    s = s.replace(a, "extern void zx_bt_pulse(void);\n\n" + a, 1)
+    a2 = "\tiotable_init(zx29_io_desc, ARRAY_SIZE(zx29_io_desc));\n"
+    assert a2 in s, "io.c: iotable_init line missing"
+    s = s.replace(a2, a2 + "\tzx_bt_pulse();\t/* trace #1: peripheral iotable installed */\n", 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched io.c: pulse after iotable_init")
+else:
+    print("WARN: io.c already has zx_bt_pulse")
+
+# ---- 2) board-zx297520v3.c: board_init_early() sub-steps -----------------
+p = os.path.join(src, "arch/arm/mach-zx297520v3/board-zx297520v3.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_pulse" not in s:
+    a = "static void __init board_init_early(void)\n{\n"
+    assert a in s, "board file: board_init_early anchor missing"
+    old = ("static void __init board_init_early(void)\n"
+           "{\n"
+           "\tsoftspinlock_init();\n"
+           "\n"
+           "\tzx29_clock_init();\n"
+           "\n"
+           "\tpcu_init();\n"
+           "}\n")
+    new = ("extern void zx_bt_pulse(void);\n\n"
+           "static void __init board_init_early(void)\n"
+           "{\n"
+           "\tsoftspinlock_init();\n"
+           "\tzx_bt_pulse();\t/* trace: after softspinlock_init */\n"
+           "\n"
+           "\tzx29_clock_init();\n"
+           "\tzx_bt_pulse();\t/* trace: after zx29_clock_init */\n"
+           "\n"
+           "\tpcu_init();\n"
+           "\tzx_bt_pulse();\t/* trace: after pcu_init */\n"
+           "}\n")
+    assert old in s, "board file: board_init_early body changed"
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched board-zx297520v3.c: 3 pulses in board_init_early")
+else:
+    print("WARN: board file already has zx_bt_pulse")
+
+# ---- 3) arch/arm/kernel/setup.c: after paging_init() ---------------------
+p = os.path.join(src, "arch/arm/kernel/setup.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_pulse" not in s:
+    a = "\tpaging_init(mdesc);\n"
+    assert s.count(a) == 1, "setup.c: paging_init(mdesc) not unique"
+    s = s.replace(a, a + "\tzx_bt_pulse();\t/* trace: after paging_init */\n", 1)
+    h = "void __init setup_arch(char **cmdline_p)\n{\n"
+    assert h in s, "setup.c: setup_arch anchor missing"
+    s = s.replace(h, "extern void zx_bt_pulse(void);\n\n" + h, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched kernel/setup.c: pulse after paging_init")
+else:
+    print("WARN: setup.c already has zx_bt_pulse")
+
+# ---- 4) init/main.c: start_kernel checkpoints ----------------------------
+p = os.path.join(src, "init/main.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_pulse" not in s:
+    h = "asmlinkage void __init start_kernel(void)\n{\n"
+    assert h in s, "main.c: start_kernel anchor missing"
+    s = s.replace(h, "extern void zx_bt_pulse(void);\n\n" + h, 1)
+    marks = [
+        ("\tsetup_arch(&command_line);\n", "after setup_arch"),
+        ("\ttrap_init();\n\tmm_init();\n", "after mm_init"),
+        ("\tsched_init();\n", "after sched_init"),
+        ("\tinit_IRQ();\n", "after init_IRQ"),
+        ("\ttime_init();\n", "after time_init"),
+        ("\tearly_boot_irqs_disabled = false;\n\tlocal_irq_enable();\n", "after local_irq_enable"),
+        ("\tkmem_cache_init_late();\n", "after kmem_cache_init_late"),
+        ("\tconsole_init();\n", "around console_init"),
+    ]
+    for anchor, label in marks:
+        cnt = s.count(anchor)
+        assert cnt == 1, "main.c: anchor %r count %d" % (label, cnt)
+        if label == "around console_init":
+            rep = ("\tzx_bt_pulse();\t/* trace: before console_init */\n"
+                   + anchor +
+                   "\tzx_bt_pulse();\t/* trace: after console_init */\n")
+        else:
+            rep = anchor + "\tzx_bt_pulse();\t/* trace: %s */\n" % label
+        s = s.replace(anchor, rep, 1)
+        print("patched main.c:", label)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+else:
+    print("WARN: main.c already has zx_bt_pulse")
+PYEOF

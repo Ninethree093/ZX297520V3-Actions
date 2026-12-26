@@ -10,6 +10,10 @@ on:
         description: "RAM 引导诊断：构建 USB ACM 日志调试内核（g_serial + zx_bootlog）"
         type: boolean
         default: false
+      boot_trace:
+        description: "早期启动追踪：在 checkpoints 插入 USB 软断开脉冲（数主机断连次数）"
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -103,6 +107,7 @@ jobs:
           WORK: ${{ github.workspace }}/kbuild
           OUT: ${{ github.workspace }}/out-kernel
           DEBUG_USB_CONSOLE: ${{ inputs.debug_console && '1' || '0' }}
+          BOOT_TRACE: ${{ inputs.boot_trace && '1' || '0' }}
 
       - name: 产物摘要
         if: always()
@@ -127,6 +132,7 @@ jobs:
             out-kernel/config
             out-kernel/build.log
             out-kernel/merge.log
+            out-kernel/System.map
           if-no-files-found: warn
 
   image:

@@ -671,6 +671,16 @@ PYEOF
 fi
 
 # ---------------------------------------------------------------------------
+# 3c. optional early-boot USB pulse trace (BOOT_TRACE=1)
+#     Each checkpoint calls zx_bt_pulse(): toggle DWC2 DCTL.SDIS (detach
+#     700 ms / attach 3000 ms).  Count host detach events to learn the last
+#     checkpoint reached without a UART.  All sites run at/after zx29_map_io.
+# ---------------------------------------------------------------------------
+if [ "${BOOT_TRACE:-0}" = "1" ]; then
+  SRC="$SRC" bash "$HERE/boottrace.patch.sh"
+fi
+
+# ---------------------------------------------------------------------------
 # 4. configuration
 # ---------------------------------------------------------------------------
 echo "== configuring"
@@ -711,6 +721,7 @@ for attempt in 1 2 3 4 5 6 7 8; do
   fi
 done
 ls -l arch/arm/boot/Image
+cp -f System.map "$OUT/System.map" 2>/dev/null || true
 
 # ---------------------------------------------------------------------------
 # 6. package
@@ -730,6 +741,7 @@ set -e
   echo "kernel version : $(make -s ARCH=arm kernelversion 2>/dev/null || echo 3.4.110)"
   echo "localversion   : $(cat localversion-rt 2>/dev/null || true)"
   echo "debug console  : ${DEBUG_USB_CONSOLE:-0} (uImage name $IMG_NAME)"
+  echo "boot trace     : ${BOOT_TRACE:-0} (USB SDIS pulse markers)"
   echo "gcc            : $(arm-linux-gnueabi-gcc --version | head -1)"
   echo "config         : $OUT/config"
   echo "uImage sha256  : $(sha256sum "$OUT/uImage" | cut -d' ' -f1)"
