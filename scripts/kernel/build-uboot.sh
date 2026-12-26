@@ -171,6 +171,36 @@ if "board_prep_linux" not in s:
 else:
     print("board_prep_linux already present")
 
+# 3c) clear TTBCR.EAE before jumping to the kernel --------------------------
+# Mainline U-Boot is built with CONFIG_ARMV7_LPAE=y, so mmu_setup() programs
+# TTBCR = TTBCR_EAE (bit31, long-descriptor page tables) and MAIR.  Its
+# cleanup_before_linux() only clears SCTLR.M/C via dcache_disable(); TTBCR is
+# left as is.  The vendor 3.4 kernel is built without CONFIG_ARM_LPAE: its
+# head.S writes TTBR0 (short-descriptor table) and enables the MMU without
+# ever touching TTBCR, so with EAE still set the MMU interprets the short
+# tables as long descriptors and the CPU dies silently at __enable_mmu
+# (before any printk/console/USB).  Write TTBCR=0 after the MMU is off.
+p = os.path.join(src, "arch/arm/cpu/armv7/cpu.c")
+s = open(p, "r", encoding="utf-8").read()
+anchor = ("\t/*\n"
+          "\t * Some CPU need more cache attention before starting the kernel.\n"
+          "\t */\n"
+          "\tcpu_cache_initialization();\n")
+add = ("\t/*\n"
+       "\t * zx297520v3: drop LPAE long-descriptor mode (TTBCR.EAE) left by\n"
+       "\t * CONFIG_ARMV7_LPAE.  The vendor 3.4 kernel is non-LPAE and never\n"
+       "\t * writes TTBCR; leaving EAE set makes its first MMU enable parse\n"
+       "\t * short-descriptor tables as long descriptors -> silent hang.\n"
+       "\t */\n"
+       "\tasm volatile(\"mcr p15, 0, %0, c2, c0, 2\" : : \"r\" (0) : \"memory\");\n"
+       "\tisb();\n\n" + anchor)
+if "TTBCR.EAE" not in s and anchor in s:
+    s = s.replace(anchor, add, 1)
+    open(p, "w", encoding="utf-8", newline="").write(s)
+    print("patched cpu.c: clear TTBCR.EAE before jumping to kernel")
+else:
+    print("WARN: cpu.c anchor missing or already patched")
+
 # 4) default env -----------------------------------------------------------
 bootargs = ("root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600 "
             "no_console_suspend mtdparts=spi-nor-dt:32k@0x0(zloader),"
