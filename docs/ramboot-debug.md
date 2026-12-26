@@ -57,7 +57,9 @@
 
 - `board/zx/zx297520v3/gic_init.S` 的 `zx_gic_secure_setup()` 是全树**唯一**写
   `GICD_CTLR`（`0xF2000000`）、`SCR_EL3.NS`（`c1,c1,0`）、`ICC_SRE_EL1/EL2/EL3`（`c12`）
-  和 `0xF22020a8/ac` PPI 模式的地方；其唯一调用点 `board_early_init_f()` 已注释。
+  和 `0xF22020a8/ac` PPI 模式的地方；其唯一调用点 `board_early_init_f()` 已注释，因此该函数无引用，
+  `u-boot.map` 中 `board/zx/zx297520v3/gic_init.o` 的 `.text`（0x6c 字节）位于
+  **Discarded input sections**（链接 `--gc-sections` 已把这段代码整体丢弃，最终二进制里不存在 GIC 设置代码）。
 - 当前 `configs/zx297520v3_defconfig` **没有** `CONFIG_GICV3`、`CONFIG_ARMV7_NONSEC`、`CONFIG_ARMV7_VIRT`；
   `u-boot.map` 中只有 `board/zx/zx297520v3/gic_init.o`（代码未被调用）与 `do_irq`，没有
   `drivers/irq/gic-v3`、`nonsec_virt.S`、`virt-v7.c` 的目标文件；`armv7_boot_nonsec()` 在未定义
