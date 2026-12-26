@@ -2,8 +2,10 @@
 
 > 目标：不写 flash，用 mainline U-Boot 作 stage2，把自编/原厂 3.4.110-rt140 内核经 USB
 > `loady` 传入 DDR 并 `bootm`，验证自编内核是否能启动。
-> 结论状态：**仍在排障**。截至 2026-12-26 12:24，最新一轮（跳过 GIC 安全初始化）已构建并
-> 就位，**真机结果尚未记录**。
+> 结论状态：**仍在排障**。截至 2026-12-26 20:50，已完成 GIC-skip 基线与全部 handoff 变体
+> （`full` / `no-actlr` / `no-arch-timer` / `minimal`）的真机对照：**早期寄存器写入均非根因**，
+> 交接后内核仍无任何输出；`minimal` 下 U-Boot 自身 USB 控制台打不开（timer mux/div 不能省）。
+> 下一步需 `ttyS1` 串口日志或裸机 stub 观察。
 
 ## 1. 测试链路与安全边界
 
@@ -41,7 +43,7 @@
 | 5 | **TTBCR.EAE 残留**：mainline U-Boot 开 `CONFIG_ARMV7_LPAE=y`，疑留长描述符模式给非 LPAE 内核 | `cleanup_before_linux_select()` 前写 `TTBCR=0`。commit `dc1bb20d`，run `51889725672`，u-boot 334,040 B sha256 `34adb746…0ad6af` | 后核对 `proc-v7-2level.S` 的 `v7_ttb_setup` 自己会写 TTBCR=0 → 无害但**非根因** |
 | 6 | **交接待机不一致**：mainline `bootm` 调 `dm_remove_devices_active()` 会 remove USB gadget/串口/时钟，改掉硬件状态 | 去掉该调用；跳转前打印 SCTLR/TTBCR/TTBR0/1/DACR/VBAR/CPACR/MIDR、r2/`[r2]`/`[ep]`、hwlock `0x01306170..7c` 并清 bit0。commit `84a02939`，run `51892090005`，u-boot 334,504 B sha256 `5468deeb…649a` | 仍无输出 |
 | 7 | **VBAR 残留**：厂商内核用高向量（SCTLR.V=1）且从不写 VBAR；mainline U-Boot 的 VBAR 仍指向 U-Boot 向量表 | 跳转前恢复 VBAR=`0xFFFF0000` 并打印。本地 `u-boot_vbar.bin` 334,576 B sha256 `623513e41baffeed0f02df52b110db13c765066f4bf395d8ab541c5e19895ac0` | 日志确认 `VBAR restored to ffff0000` 生效，仍无输出 |
-| 8（最新） | **GIC 安全初始化改写状态**：`zx_gic_secure_setup()` 写 `GICD_CTLR=ARE_NS|DS`、SCR_EL3.NS=1、ICC_SRE、PPI 模式；厂商 3.4 内核是 GICv2 风格驱动（GICD `0xF2000000`、GICC `0x02900000`，只写 `GICD_CTLR=1`）。`DS=1` 时 `ARE_NS` 为 RAO/WI，厂商驱动回不到 legacy 路由 → 定时器 IRQ 到不了 CPU，疑死在 `local_irq_enable()` 之后的 `calibrate_delay()` | 注释掉 `zx_gic_secure_setup()` 调用（`board_early_init_f`），跳转前打印 `zx pre-jump: GICD_CTLR=...`。commit `f2dd873`，run `51896207087`，u-boot 334,520 B sha256 `07d2d1afb6f870431753331ad647013ae9de9da13e8983201650221d6153899a` | **待真机验证**（本地文件时间停在 12:24，未记录结果） |
+| 8（最新） | **GIC 安全初始化改写状态**：`zx_gic_secure_setup()` 写 `GICD_CTLR=ARE_NS|DS`、SCR_EL3.NS=1、ICC_SRE、PPI 模式；厂商 3.4 内核是 GICv2 风格驱动（GICD `0xF2000000`、GICC `0x02900000`，只写 `GICD_CTLR=1`）。`DS=1` 时 `ARE_NS` 为 RAO/WI，厂商驱动回不到 legacy 路由 → 定时器 IRQ 到不了 CPU，疑死在 `local_irq_enable()` 之后的 `calibrate_delay()` | 注释掉 `zx_gic_secure_setup()` 调用（`board_early_init_f`），跳转前打印 `zx pre-jump: GICD_CTLR=...`。commit `f2dd873`，run `51896207087`，u-boot 334,520 B sha256 `07d2d1afb6f870431753331ad647013ae9de9da13e8983201650221d6153899a` | **仍无内核输出**：`GICD_CTLR=00000000`，`Starting kernel ...` 后 75 s 无 USB 重枚举（见 4.2 第 9 轮） |
 
 注：第 1 轮完整调试内核（带 `0525:a4a7` USB ACM 日志）在 12-25 构建（run `51744280097`），此后各轮均用同一
 `uImage_dbg.bin` 或 `stock_uImage.bin` 测试。硬件实测 MIDR=`0x410fd034` → **Cortex-A53 r0p4**（此前文档误写
@@ -105,6 +107,23 @@
      `0525:a4a7` 是否出现（若 `minimal` 下 U-Boot 自身 USB/计时异常，说明 timer mux/div 不能省，
      单独回退该模式即可）。
    - 也可用最小裸机 stub 经 `bootm`/`go` 验证交接后的 CPU/内存/GIC 状态。
+
+### 4.2 真机对照结果（2026-12-26 20:41–20:50，均用 `uImage_dbg.bin`、不写 flash）
+
+| 轮次 | 变体 | U-Boot 大小 / sha256 前 8 位 | bootm 前关键状态 | 结果 |
+|---|---|---|---|---|
+| 9 | `full`（GIC-skip 基线） | 334,520 B / `07d2d1af` | `GICD_CTLR=00000000`、`SCTLR=00c5083a`、`TTBCR=0`、`VBAR` 恢复 `ffff0000`、`r2=0x20440100`、ATAG/cmdline 正常 | 跳转成功（`Starting kernel ...`）；75 s 内 `1337:0042` 仍在、无 `0525:a4a7`、无新 USB 设备、`dbg_bytes=0` |
+| 10 | `no-actlr` | 334,544 B / `3cdec2ad` | 同上 | 与第 9 轮完全相同：无内核输出 |
+| 11 | `no-arch-timer` | 334,544 B / `5b6edb9d` | 同上 | 与第 9 轮完全相同：无内核输出 |
+| 12 | `minimal` | 334,480 B / `04acbc9f` | — | U-Boot 下载到 `0x21DF0000` 正常、COM27 已枚举，但 `打开 COM27 失败 (WinError 5)` 持续 30 s，未能 `loady`；**U-Boot 自身 USB ACM 在去掉 timer mux/div 后不稳定**，计时写入不能省 |
+
+结论：
+
+- GIC 安全初始化、ACTLR、`CNTFRQ`/`CNTP_CTL` 以及 `RM_MOD_CLKSEL/CLKDIV` 都不是「内核无输出」的根因；
+  前三个变体在跳转前的 CPU 状态一致且正常（`GICD_CTLR=0`、`VBAR=ffff0000`、`TTBCR=0`、ATAG 正确）。
+- 原厂内核对照（第 4 轮）与自编调试内核表现一致，问题仍在 U-Boot → 内核的交接约定或更底层的启动状态。
+- 后续每条结果记录在 `fw/work/ramboot/auto_<variant>.log`（由本地驱动 `auto_handoff.py` 生成，
+  含 `SUMMARY {...}` 行）。
 
 ## 5. 当前产物与恢复
 
