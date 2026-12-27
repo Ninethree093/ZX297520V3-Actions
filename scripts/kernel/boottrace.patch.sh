@@ -66,9 +66,21 @@ static void zx_bt_wait_ms(unsigned int ms)
 	ticks *= ms;
 	t0 = zx_bt_cntpct();
 	while (zx_bt_cntpct() - t0 < ticks) {
-		if (++guard > 0x04000000u)
+		if (++guard > 0x20000000u)
 			break;	/* counter stopped - don't spin forever */
 	}
+}
+
+/* distinctive SL2 marker: long detach (2500 ms) vs normal 700 ms */
+void zx_bt_pulse_long(void)
+{
+	u32 v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
+
+	__raw_writel(v | ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
+	zx_bt_wait_ms(2500);
+	v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
+	__raw_writel(v & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
+	zx_bt_wait_ms(1500);
 }
 
 void zx_bt_pulse(void)
@@ -298,17 +310,21 @@ if "zx_bt_pulse" not in s:
            '#define\tUSE_HW_SPINLOCK\t\t\t\t1\n')
     new = ('#include <linux/delay.h>\n'
            'extern void zx_bt_pulse(void);\n'
+           'extern void zx_bt_pulse_long(void);\n'
            '#define\tUSE_HW_SPINLOCK\t\t\t\t1\n')
     assert old in s, "spinlock.c: include anchor missing"
     s = s.replace(old, new, 1)
     old = ('   while(ioread32(hwlock_regs[hwid])&0x1);\n'
-           '   tmp = ioread32(hwlock_regs[hwid]);\n')
+           '   tmp = ioread32(hwlock_regs[hwid]);\n'
+           '   tmp &= 0x00ffffff;\n')
     new = ('   { static int zx_sl1; if (!zx_sl1) { zx_sl1 = 1; zx_bt_pulse(); } }\t/* SL1 entered */\n'
            '   while(ioread32(hwlock_regs[hwid])&0x1) {\n'
-           '       static int zx_sl2; if (!zx_sl2) { zx_sl2 = 1; zx_bt_pulse(); }\t/* SL2 lock busy */\n'
+           '       static int zx_sl2; if (!zx_sl2) { zx_sl2 = 1; zx_bt_pulse_long(); }\t/* SL2 lock busy (long pulse) */\n'
            '   }\n'
            '   { static int zx_sl3; if (!zx_sl3) { zx_sl3 = 1; zx_bt_pulse(); } }\t/* SL3 loop left */\n'
-           '   tmp = ioread32(hwlock_regs[hwid]);\n')
+           '   tmp = ioread32(hwlock_regs[hwid]);\n'
+           '   { static int zx_sl3b; if (!zx_sl3b) { zx_sl3b = 1; zx_bt_pulse(); } }\t/* SL3B second read ok */\n'
+           '   tmp &= 0x00ffffff;\n')
     assert old in s, "spinlock.c: _hw_spin_lock loop anchor missing"
     s = s.replace(old, new, 1)
     old = ('   iowrite32(tmp, hwlock_regs[hwid]);\n'
