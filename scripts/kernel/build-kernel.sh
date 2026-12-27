@@ -349,6 +349,19 @@ void zx_bl_mark(int id)
 		zx_bl_pulse();
 	}
 }
+/* deferred marks: safe to call from UDC/IRQ context; drained by the kthread */
+#define ZX_BL_QMAX 32
+static volatile int zx_bl_qh, zx_bl_qt;
+static volatile unsigned char zx_bl_q[ZX_BL_QMAX];
+void zx_bl_mark_irq(int id)
+{
+	int t = zx_bl_qt;
+
+	if ((t + 1) % ZX_BL_QMAX == zx_bl_qh % ZX_BL_QMAX)
+		return;
+	zx_bl_q[t % ZX_BL_QMAX] = (unsigned char)id;
+	zx_bl_qt = t + 1;
+}
 
 void zx_bootlog_add(const char *s, unsigned int n)
 {
@@ -397,6 +410,10 @@ static int zx_bootlog_thread(void *arg)
 
 	zx_bl_mark(1);		/* thread running */
 	while (!kthread_should_stop()) {
+		while (zx_bl_qh != zx_bl_qt) {
+			zx_bl_qh = zx_bl_qh + 1;
+			zx_bl_pulse();	/* deferred mark pulse */
+		}
 		if (++iters == 3)
 			zx_bl_mark(2);	/* thread scheduling normally */
 		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
@@ -810,6 +827,57 @@ if "zxfix: timer refresh" not in s and s.count(old) == 3:
     print("patched timex.h: bounded timer refresh ACK loops (debug console build)")
 else:
     print("WARN: timex.h anchor count %d or already patched" % s.count(old))
+PYEOF
+
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+# 7a) f_acm.c: data-interface set_alt entered
+p = os.path.join(src, "drivers/usb/gadget/f_acm.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bl_mark_irq(12)" not in s:
+    old = "\t} else if (intf == acm->data_id) {\n"
+    new = old + "\t\t{ extern void zx_bl_mark_irq(int); zx_bl_mark_irq(12); }\n"
+    if s.count(old) == 1:
+        s = s.replace(old, new, 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched f_acm.c: mark12 data set_alt")
+    else:
+        print("WARN: f_acm.c data_id anchor count %d" % s.count(old))
+else:
+    print("WARN: f_acm.c already marked")
+
+# 7b) u_serial.c gserial_connect: 7 entered, 9 no port, 10 in-ep enable fail, 8 port_usb set
+p = os.path.join(src, "drivers/usb/gadget/u_serial.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bl_mark_irq(7)" not in s:
+    a = "int gserial_connect(struct gserial *gser, u8 *port_num)\n{\n"
+    if s.count(a) == 1:
+        s = s.replace(a, a + "\textern void zx_bl_mark_irq(int);\n\tzx_bl_mark_irq(7);\n", 1)
+        a = "\tif(!port)\n\t\treturn -ENXIO;\t\n"
+        if s.count(a) == 1:
+            s = s.replace(a, "\tif(!port) { zx_bl_mark_irq(9); return -ENXIO; }\t\n", 1)
+        else:
+            print("WARN: u_serial no-port anchor count %d" % s.count(a))
+        a = "\tstatus = usb_ep_enable(gser->in);\n\tif (status < 0)\n\t\treturn status;\n"
+        if s.count(a) == 1:
+            s = s.replace(a, "\tstatus = usb_ep_enable(gser->in);\n\tif (status < 0) { zx_bl_mark_irq(10); return status; }\n", 1)
+        else:
+            print("WARN: u_serial in-ep anchor count %d" % s.count(a))
+        a = "\tport->port_usb = gser;\n"
+        if s.count(a) == 1:
+            s = s.replace(a, a + "\tzx_bl_mark_irq(8);\n", 1)
+        else:
+            print("WARN: u_serial port_usb anchor count %d" % s.count(a))
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched u_serial.c: gserial_connect marks 7/8/9/10")
+    else:
+        print("WARN: u_serial gserial_connect anchor count %d" % s.count(a))
+else:
+    print("WARN: u_serial gserial_connect already marked")
 PYEOF
 fi
 
