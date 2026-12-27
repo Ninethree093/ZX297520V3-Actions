@@ -296,7 +296,7 @@ extern int zx_gs_console_write(const char *buf, int count);
 
 /* --- temporary beacon pulses on DWC2 DCTL.SDIS (0xf8700804) --- */
 #define ZX_BL_DCTL	0xf8700804UL
-static unsigned char zx_bl_done[16];
+static unsigned char zx_bl_done[24];
 static inline unsigned long long zx_bl_cntpct(void)
 {
 	unsigned int lo, hi;
@@ -328,7 +328,7 @@ static void zx_bl_wait_ms(unsigned int ms)
 			break;
 	}
 }
-static void zx_bl_pulse(void)
+static void zx_bl_pulse_ms(unsigned int off_ms)
 {
 	unsigned long f;
 	u32 v;
@@ -336,17 +336,18 @@ static void zx_bl_pulse(void)
 	asm volatile("mrs %0, cpsr\n\tcpsid i" : "=r" (f) :: "memory");
 	v = __raw_readl((void __iomem *)ZX_BL_DCTL);
 	__raw_writel(v | (1u << 1), (void __iomem *)ZX_BL_DCTL);
-	zx_bl_wait_ms(300);
+	zx_bl_wait_ms(off_ms);
 	v = __raw_readl((void __iomem *)ZX_BL_DCTL);
 	__raw_writel(v & ~(1u << 1), (void __iomem *)ZX_BL_DCTL);
-	zx_bl_wait_ms(600);
+	zx_bl_wait_ms(450);
 	asm volatile("msr cpsr_c, %0" :: "r" (f) : "memory");
 }
 void zx_bl_mark(int id)
 {
-	if (id >= 0 && id < 16 && !zx_bl_done[id]) {
+	if (id >= 0 && id < 24 && !zx_bl_done[id]) {
 		zx_bl_done[id] = 1;
-		zx_bl_pulse();
+		/* id is encoded in the detach length: 200ms + 150ms * id */
+		zx_bl_pulse_ms(200u + 150u * (unsigned int)id);
 	}
 }
 /* deferred marks: safe to call from UDC/IRQ context; drained by the kthread */
@@ -409,10 +410,16 @@ static int zx_bootlog_thread(void *arg)
 	while (!kthread_should_stop()) {
 		while (zx_bl_qh != zx_bl_qt) {
 			zx_bl_qh = zx_bl_qh + 1;
-			zx_bl_pulse();	/* deferred mark pulse */
+			zx_bl_pulse_ms(300);	/* deferred mark pulse */
 		}
 		if (++iters == 3)
 			zx_bl_mark(2);	/* thread scheduling normally */
+		if (iters == 10)
+			zx_bl_mark(14);	/* loop alive at iter 10 */
+		if (iters == 30)
+			zx_bl_mark(15);	/* loop alive at iter 30 */
+		if (iters == 60)
+			zx_bl_mark(16);	/* loop alive at iter 60 */
 		if (iters == 120)
 			zx_bl_mark(13);	/* thread still alive late in boot */
 		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
@@ -422,8 +429,10 @@ static int zx_bootlog_thread(void *arg)
 		n = zx_bootlog_head - pos;
 		if (n > sizeof(tmp))
 			n = sizeof(tmp);
-		if (n)
+		if (n) {
 			zx_bootlog_copyout(pos, tmp, n);
+			zx_bl_mark(18);	/* ring buffer had data to send */
+		}
 		raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
 
 		if (!n) {
@@ -677,11 +686,15 @@ int zx_gs_console_room(void)
 	unsigned long flags;
 	int room = 0;
 
-	if (n_ports < 1 || !ports[0].port)
+	if (n_ports < 1 || !ports[0].port) {
+		zx_bl_mark(19);	/* room: no gs port allocated */
 		return 0;
+	}
 	port = ports[0].port;
-	if (!port->port_usb)
+	if (!port->port_usb) {
+		zx_bl_mark(17);	/* room polled, port_usb still NULL */
 		return 0;
+	}
 	zx_bl_mark(5);		/* port_usb connected */
 	if (zx_gs_console_setup(port))
 		return 0;
