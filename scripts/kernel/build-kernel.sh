@@ -254,6 +254,26 @@ if "hub_release(struct kref *kref);" not in s and marker in s:
     print("patched usb/core/hub.c: forward declare hub_release")
 PYEOF
 
+# 2b) kernel/sysctl.c: sem_SysEntry is declared but never initialised in this
+#     tree; stock userland writes "1" to /proc/sys/kernel/sysentry which calls
+#     up(&sem_SysEntry) on an all-zero semaphore -> NULL deref in __up.
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+p = os.path.join(src, "kernel/sysctl.c")
+s = open(p, encoding="latin-1").read()
+a = "struct semaphore sem_SysEntry;\n"
+b = "struct semaphore sem_SysEntry = __SEMAPHORE_INITIALIZER(sem_SysEntry, 0);\n"
+if "struct semaphore sem_SysEntry;" in s:
+    s = s.replace(a, b, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched kernel/sysctl.c: initialise sem_SysEntry")
+else:
+    print("WARN: sysctl.c sem_SysEntry anchor not found (already initialised?)")
+PYEOF
+
 # ---------------------------------------------------------------------------
 # 3b. optional RAM-boot debug console: printk -> RAM ring -> g_serial CDC-ACM
 #     (enabled with DEBUG_USB_CONSOLE=1; see uz901_8m_debug.fragment)

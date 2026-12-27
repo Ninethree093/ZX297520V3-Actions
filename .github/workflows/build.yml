@@ -121,6 +121,7 @@ jobs:
           path: |
             out-kernel/Image
             out-kernel/uImage
+            out-kernel/System.map
             out-kernel/cpuap_*.lzma
             out-kernel/package.txt
             out-kernel/provenance.txt
