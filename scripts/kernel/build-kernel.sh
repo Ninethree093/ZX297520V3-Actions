@@ -968,6 +968,48 @@ if "zx_bl_mark_irq(7)" not in s:
 else:
     print("WARN: u_serial gserial_connect already marked")
 PYEOF
+
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+# 7c) init/main.c: trace every initcall (address + return code) and the
+#     kernel_init milestones so the last log line pinpoints a blocking initcall
+p = os.path.join(src, "init/main.c")
+s = open(p, encoding="latin-1").read()
+if "ZXIC" not in s:
+    a = "int __init_or_module do_one_initcall(initcall_t fn)\n{\n\tint count = preempt_count();\n\tint ret;\n\n"
+    if s.count(a) == 1:
+        s = s.replace(a, a + "\tprintk(\"ZXIC %p\\n\", fn);\n", 1)
+        b = "\t\tret = fn();\n"
+        if s.count(b) == 1:
+            s = s.replace(b, b + "\tprintk(\"ZXIR %p %d\\n\", fn, ret);\n", 1)
+        else:
+            print("WARN: main.c fn() anchor count %d" % s.count(b))
+        a2 = "\tdo_basic_setup();\n"
+        if s.count(a2) == 1:
+            s = s.replace(a2, a2 + "\tprintk(\"ZXM basic_setup_done\\n\");\n", 1)
+        else:
+            print("WARN: main.c do_basic_setup anchor count %d" % s.count(a2))
+        a3 = "\tinit_post();\n"
+        if s.count(a3) == 1:
+            s = s.replace(a3, "\tprintk(\"ZXM entering init_post\\n\");\n" + a3, 1)
+        else:
+            print("WARN: main.c init_post anchor count %d" % s.count(a3))
+        a4 = "\tfree_initmem();\n"
+        if s.count(a4) == 1:
+            s = s.replace(a4, a4 + "\tprintk(\"ZXM initmem_freed\\n\");\n", 1)
+        else:
+            print("WARN: main.c free_initmem anchor count %d" % s.count(a4))
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched init/main.c: ZXIC/ZXIR initcall trace + ZXM markers")
+    else:
+        print("WARN: main.c do_one_initcall anchor count %d" % s.count(a))
+else:
+    print("WARN: main.c already has ZXIC")
+PYEOF
 fi
 
 # ---------------------------------------------------------------------------
