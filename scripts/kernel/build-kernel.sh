@@ -897,6 +897,21 @@ if "zxfix: timer refresh" not in s and s.count(old) == 3:
     print("patched timex.h: bounded timer refresh ACK loops (debug console build)")
 else:
     print("WARN: timex.h anchor count %d or already patched" % s.count(old))
+
+# 6b) zxfix: ap_timer3 (32K clocksource) never acks REFRESH after RAM boot
+#     -> its counter is frozen, ktime never advances, hrtimer/tick-scheduler
+#     stops and msleep() never wakes.  Use the 26M ap_timer4 (same block,
+#     working handshake) as clocksource instead.
+if "SOURCE_CLK_PERSISTENT\t\t0" not in s:
+    a = "#define SOURCE_CLK_PERSISTENT\t\t1\n"
+    if s.count(a) == 1:
+        s = s.replace(a, "#define SOURCE_CLK_PERSISTENT\t\t0 /* zxfix: 32K ap_timer3 frozen, use ap_timer4 */\n", 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched timex.h: clocksource -> zx29_ap_timer4 @ 3.25MHz (SOURCE_CLK_PERSISTENT 0)")
+    else:
+        print("WARN: timex.h SOURCE_CLK_PERSISTENT anchor count %d" % s.count(a))
+else:
+    print("WARN: timex.h SOURCE_CLK_PERSISTENT already 0")
 PYEOF
 
 python3 - "$SRC" <<'PYEOF'
