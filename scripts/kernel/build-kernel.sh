@@ -668,6 +668,57 @@ if "#ifndef USB_DEBUG" not in s and anchor in s:
 else:
     print("WARN: f_serial.c anchor missing or already patched")
 PYEOF
+
+# 6) debug console build must survive the same boot blockers the pulse-trace
+#    build works around, otherwise the gadget (and the log) is never reached:
+#    a) hw spinlock registers read bit0=1 after RAM boot -> bypass the wait
+#       and print which lock was busy;
+#    b) timer refresh ACK polling loops never see their nibble -> bound them.
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+p = os.path.join(src, "arch/arm/mach-zx297520v3/spinlock.c")
+s = open(p, encoding="latin-1").read()
+old = ('   while(ioread32(hwlock_regs[hwid])&0x1);\n'
+       '   tmp = ioread32(hwlock_regs[hwid]);\n')
+new = ('   { unsigned int zx_v = ioread32(hwlock_regs[hwid]);\n'
+       '     if (zx_v & 0x1)\n'
+       '       printk(KERN_INFO "zxfix: hwlock%lu busy val=%08x bypassed\\n", hwid, zx_v); }\n'
+       '   tmp = ioread32(hwlock_regs[hwid]);\n')
+if "zxfix: hwlock" not in s and old in s:
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="latin-1").write(s)
+    print("patched spinlock.c: bypass busy hwlock wait (debug console build)")
+else:
+    print("WARN: spinlock.c anchor missing or already patched")
+
+p = os.path.join(src, "arch/arm/mach-zx297520v3/include/mach/timex.h")
+s = open(p, encoding="latin-1").read()
+old = ("\twhile(((ioread32(base+ACK_REG)>>4) & 0xf) != (tmp & 0xf))\n"
+       "\t{\n"
+       "\t\tcnt = 10;\n"
+       "\t\twhile(cnt--);\n"
+       "\t}\n")
+new = ("\t{ unsigned int zx_rg = 0;\n"
+       "\twhile(((ioread32(base+ACK_REG)>>4) & 0xf) != (tmp & 0xf))\n"
+       "\t{\n"
+       "\t\tcnt = 10;\n"
+       "\t\twhile(cnt--);\n"
+       "\t\tif (++zx_rg > 20000) {\n"
+       "\t\t\tprintk(KERN_INFO \"zxfix: timer refresh ACK timeout base=%p\\n\", base);\n"
+       "\t\t\tbreak;\n"
+       "\t\t}\n"
+       "\t} }\n")
+if "zxfix: timer refresh" not in s and s.count(old) == 3:
+    s = s.replace(old, new)
+    open(p, "w", encoding="latin-1").write(s)
+    print("patched timex.h: bounded timer refresh ACK loops (debug console build)")
+else:
+    print("WARN: timex.h anchor count %d or already patched" % s.count(old))
+PYEOF
 fi
 
 # ---------------------------------------------------------------------------
