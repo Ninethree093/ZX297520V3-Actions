@@ -93,6 +93,24 @@ void zx_bt_pulse(void)
 	__raw_writel(v & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
 	zx_bt_wait_ms(ZX_BT_ON_MS);
 }
+
+/* dump one byte (bits 31..24 of a register value) as 8 detach pulses:
+ * bit=0 -> detach 300 ms, bit=1 -> detach 1600 ms, 500 ms attached between */
+void zx_bt_dump_byte(unsigned int v)
+{
+	int i;
+
+	for (i = 7; i >= 0; i--) {
+		int bit = (v >> (24 + i)) & 1;
+		u32 x = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
+
+		__raw_writel(x | ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
+		zx_bt_wait_ms(bit ? 1600 : 300);
+		x = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
+		__raw_writel(x & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
+		zx_bt_wait_ms(500);
+	}
+}
 '''
 p = os.path.join(src, "arch/arm/mach-zx297520v3/zx_boottrace.c")
 open(p, "w", encoding="utf-8", newline="\n").write(bt_c)
@@ -311,6 +329,7 @@ if "zx_bt_pulse" not in s:
     new = ('#include <linux/delay.h>\n'
            'extern void zx_bt_pulse(void);\n'
            'extern void zx_bt_pulse_long(void);\n'
+           'extern void zx_bt_dump_byte(unsigned int);\n'
            '#define\tUSE_HW_SPINLOCK\t\t\t\t1\n')
     assert old in s, "spinlock.c: include anchor missing"
     s = s.replace(old, new, 1)
@@ -318,7 +337,8 @@ if "zx_bt_pulse" not in s:
            '   tmp = ioread32(hwlock_regs[hwid]);\n'
            '   tmp &= 0x00ffffff;\n')
     new = ('   { static int zx_sl1; if (!zx_sl1) { zx_sl1 = 1; zx_bt_pulse(); } }\t/* SL1 entered */\n'
-           '   while(ioread32(hwlock_regs[hwid])&0x1) {\n'
+           '   { static int zx_sl_dump; if (!zx_sl_dump) { zx_sl_dump = 1; zx_bt_dump_byte(ioread32(hwlock_regs[hwid])); } }\t/* dump reg top byte (8 pulses) */\n'
+           '   while(hwid != REGLOCK_HWLOCK && (ioread32(hwlock_regs[hwid])&0x1)) {\n'
            '       static int zx_sl2; if (!zx_sl2) { zx_sl2 = 1; zx_bt_pulse_long(); }\t/* SL2 lock busy (long pulse) */\n'
            '   }\n'
            '   { static int zx_sl3; if (!zx_sl3) { zx_sl3 = 1; zx_bt_pulse(); } }\t/* SL3 loop left */\n'
