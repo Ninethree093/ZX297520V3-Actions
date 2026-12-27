@@ -355,12 +355,9 @@ static volatile int zx_bl_qh, zx_bl_qt;
 static volatile unsigned char zx_bl_q[ZX_BL_QMAX];
 void zx_bl_mark_irq(int id)
 {
-	int t = zx_bl_qt;
-
-	if ((t + 1) % ZX_BL_QMAX == zx_bl_qh % ZX_BL_QMAX)
-		return;
-	zx_bl_q[t % ZX_BL_QMAX] = (unsigned char)id;
-	zx_bl_qt = t + 1;
+	/* direct guarded pulse (dbg10: queue deferred too late / thread may be
+	 * dead; blocking ~0.9s inside the caller is acceptable for a debug run) */
+	zx_bl_mark(id);
 }
 
 void zx_bootlog_add(const char *s, unsigned int n)
@@ -416,6 +413,8 @@ static int zx_bootlog_thread(void *arg)
 		}
 		if (++iters == 3)
 			zx_bl_mark(2);	/* thread scheduling normally */
+		if (iters == 120)
+			zx_bl_mark(13);	/* thread still alive late in boot */
 		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 		if (zx_bootlog_sent < zx_bootlog_tail)
 			zx_bootlog_sent = zx_bootlog_tail;
