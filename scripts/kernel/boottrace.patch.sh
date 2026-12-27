@@ -34,8 +34,8 @@ bt_c = r'''/*
 
 #define ZX_BT_DCTL_ADDR	0xf8700804UL
 #define ZX_BT_SDIS	(1u << 1)
-#define ZX_BT_OFF_MS	300	/* SDIS=1 (detach)   - fast trace mode */
-#define ZX_BT_ON_MS	500	/* SDIS=0 (attach)    */
+#define ZX_BT_OFF_MS	250	/* SDIS=1 (detach)   - fast trace mode */
+#define ZX_BT_ON_MS	550	/* SDIS=0 (attach)    */
 
 static inline unsigned long long zx_bt_cntpct(void)
 {
@@ -94,18 +94,29 @@ void zx_bt_pulse(void)
 	zx_bt_wait_ms(ZX_BT_ON_MS);
 }
 
-/* one-shot marker: a bounded hardware polling loop timed out */
+/* distinctive one-shot marker (~1.9s detach) for bounded-loop timeouts */
+void zx_bt_pulse_rto(void)
+{
+	u32 v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
+
+	__raw_writel(v | ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
+	zx_bt_wait_ms(1900);
+	v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
+	__raw_writel(v & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
+	zx_bt_wait_ms(ZX_BT_ON_MS);
+}
+
 int zx_bt_rto_flag;
 void zx_bt_rto_once(void)
 {
 	if (!zx_bt_rto_flag) {
 		zx_bt_rto_flag = 1;
-		zx_bt_pulse();
+		zx_bt_pulse_rto();
 	}
 }
 
 /* dump one byte (bits 31..24 of a register value) as 8 detach pulses:
- * bit=0 -> detach 300 ms, bit=1 -> detach 1600 ms, 500 ms attached between */
+ * bit=0 -> detach 250 ms, bit=1 -> detach 1500 ms, 1050 ms attached gap */
 void zx_bt_dump_byte(unsigned int v)
 {
 	int i;
@@ -115,10 +126,10 @@ void zx_bt_dump_byte(unsigned int v)
 		u32 x = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 
 		__raw_writel(x | ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
-		zx_bt_wait_ms(bit ? 1600 : 300);
+		zx_bt_wait_ms(bit ? 1500 : 250);
 		x = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 		__raw_writel(x & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
-		zx_bt_wait_ms(500);
+		zx_bt_wait_ms(1050);
 	}
 }
 '''
@@ -226,6 +237,19 @@ if "zx_bt_pulse" not in s:
             rep = anchor + "\tzx_bt_pulse();\t/* trace: %s */\n" % label
         s = s.replace(anchor, rep, 1)
         print("patched main.c:", label)
+    extra = [
+        ("\tsched_clock_init();\n", "after sched_clock_init"),
+        ("\tcalibrate_delay();\n", "after calibrate_delay"),
+        ("\trcu_scheduler_starting();\n", "RS1 entered rest_init"),
+        ("\tdo_basic_setup();\n", "KI1 after do_basic_setup"),
+        ("\t\tprepare_namespace();\n", "KI2 after prepare_namespace"),
+        ("\tinit_post();\n", "KI3 before init_post"),
+    ]
+    for anchor, label in extra:
+        cnt = s.count(anchor)
+        assert cnt == 1, "main.c extra: anchor %r count %d" % (label, cnt)
+        s = s.replace(anchor, anchor + "\tzx_bt_pulse();\t/* trace: %s */\n" % label, 1)
+        print("patched main.c extra:", label)
     open(p, "w", encoding="latin-1", newline="").write(s)
 else:
     print("WARN: main.c already has zx_bt_pulse")
