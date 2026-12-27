@@ -294,6 +294,7 @@ static DEFINE_RAW_SPINLOCK(zx_bootlog_lock);
 
 extern int zx_gs_console_room(void);
 extern int zx_gs_console_write(const char *buf, int count);
+extern unsigned int zx_gs_console_stat(int sel);
 
 /* --- temporary beacon pulses on DWC2 DCTL.SDIS (0xf8700804) --- */
 #define ZX_BL_DCTL	0xf8700804UL
@@ -413,15 +414,14 @@ static int zx_bootlog_thread(void *arg)
 	unsigned int pos, n;
 	int w;
 	int iters = 0;
-	int had_data;
+	int diag = 0;
 
 	while (!kthread_should_stop()) {
 		while (zx_bl_qh != zx_bl_qt) {
 			zx_bl_qh = zx_bl_qh + 1;
-			zx_bl_pulse_ms(300);	/* deferred mark pulse */
+			zx_bl_pulse_ms(300);
 		}
 		++iters;
-		/* dbg16: no pulses at all any more */
 		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 		if (zx_bootlog_sent < zx_bootlog_tail)
 			zx_bootlog_sent = zx_bootlog_tail;
@@ -429,55 +429,38 @@ static int zx_bootlog_thread(void *arg)
 		n = zx_bootlog_head - pos;
 		if (n > sizeof(tmp))
 			n = sizeof(tmp);
-		had_data = 0;
-		if (n) {
+		if (n)
 			zx_bootlog_copyout(pos, tmp, n);
-			had_data = 1;
-		}
 		raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
 
-		if (!n || zx_gs_console_room() <= 0) {
-			if (!zx_bl_connected) {
-				/* sleep until gserial_connect() reports port_usb
-				 * (timers/msleep do not wake in this kernel) */
-				wait_for_completion(&zx_bl_conn);
-				{
-					char hb[220];
-					int hn;
-					unsigned int tg = zx_bootlog_tail % ZX_BOOTLOG_SIZE;
-					unsigned int hg = zx_bootlog_head >= 4 ?
-						((zx_bootlog_head - 4) % ZX_BOOTLOG_SIZE) : 0;
-					zx_gs_console_room();
-					hn = snprintf(hb, sizeof(hb),
-						"ZXD1 head=%u tail=%u sent=%u conn=%d\n",
-						zx_bootlog_head, zx_bootlog_tail,
-						zx_bootlog_sent, zx_bl_connected);
-					if (hn > 0)
-						zx_gs_console_write(hb, hn);
-					hn = snprintf(hb, sizeof(hb),
-						"ZXD2 t[%u]=%02x%02x%02x%02x h-4[%u]=%02x%02x%02x%02x\n",
-						tg, (u8)zx_bootlog_ring[tg],
-						(u8)zx_bootlog_ring[(tg + 1) % ZX_BOOTLOG_SIZE],
-						(u8)zx_bootlog_ring[(tg + 2) % ZX_BOOTLOG_SIZE],
-						(u8)zx_bootlog_ring[(tg + 3) % ZX_BOOTLOG_SIZE],
-						hg, (u8)zx_bootlog_ring[hg],
-						(u8)zx_bootlog_ring[(hg + 1) % ZX_BOOTLOG_SIZE],
-						(u8)zx_bootlog_ring[(hg + 2) % ZX_BOOTLOG_SIZE],
-						(u8)zx_bootlog_ring[(hg + 3) % ZX_BOOTLOG_SIZE]);
-					if (hn > 0)
-						zx_gs_console_write(hb, hn);
-					hn = snprintf(hb, sizeof(hb),
-						"ZXD3 end\n");
-					if (hn > 0)
-						zx_gs_console_write(hb, hn);
-				}
-			} else {
-				int i;
-				for (i = 0; i < 20; i++) {
-					mdelay(1);
-					yield();
-				}
-			}
+		if (!zx_bl_connected) {
+			wait_for_completion(&zx_bl_conn);
+			continue;
+		}
+		if (!diag) {
+			char hb[256];
+			int hn;
+			diag = 1;
+			zx_gs_console_room();
+			hn = snprintf(hb, sizeof(hb),
+				"\nZXD1 it=%d head=%u tail=%u sent=%u n=%u ws=%u wa=%u da=%u sp=%u oc=%u wpe=%u pu=%u su=%u\n",
+				iters, zx_bootlog_head, zx_bootlog_tail,
+				zx_bootlog_sent, n,
+				zx_gs_console_stat(0), zx_gs_console_stat(1),
+				zx_gs_console_stat(2), zx_gs_console_stat(3),
+				zx_gs_console_stat(4), zx_gs_console_stat(5),
+				zx_gs_console_stat(6), zx_gs_console_stat(7));
+			if (hn > 0)
+				zx_gs_console_write(hb, hn);
+		}
+		if (!n) {
+			int i;
+			for (i = 0; i < 20; i++) { mdelay(1); yield(); }
+			continue;
+		}
+		if (zx_gs_console_room() <= 0) {
+			int i;
+			for (i = 0; i < 20; i++) { mdelay(1); yield(); }
 			continue;
 		}
 		w = zx_gs_console_write(tmp, (int)n);
@@ -488,16 +471,22 @@ static int zx_bootlog_thread(void *arg)
 				zx_bootlog_sent = pos + (unsigned int)w;
 			raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
 			if (!zx_w16_first) {
+				char hb[256];
+				int hn;
 				zx_w16_first = 1;
-				printk(KERN_INFO "ZWR first w=%d n=%u sent=%u head=%u\n",
-				       w, n, zx_bootlog_sent, zx_bootlog_head);
+				hn = snprintf(hb, sizeof(hb),
+					"ZXD2 w=%d n=%u sent=%u head=%u ws=%u wa=%u da=%u sp=%u oc=%u wpe=%u pu=%u su=%u\n",
+					w, n, zx_bootlog_sent, zx_bootlog_head,
+					zx_gs_console_stat(0), zx_gs_console_stat(1),
+					zx_gs_console_stat(2), zx_gs_console_stat(3),
+					zx_gs_console_stat(4), zx_gs_console_stat(5),
+					zx_gs_console_stat(6), zx_gs_console_stat(7));
+				if (hn > 0)
+					zx_gs_console_write(hb, hn);
 			}
 		} else {
 			int i;
-			for (i = 0; i < 20; i++) {
-				mdelay(1);
-				yield();
-			}
+			for (i = 0; i < 20; i++) { mdelay(1); yield(); }
 		}
 	}
 	return 0;
@@ -776,6 +765,32 @@ int zx_gs_console_write(const char *buf, int count)
 	return ret;
 }
 EXPORT_SYMBOL(zx_gs_console_write);
+
+unsigned int zx_gs_console_stat(int sel)
+{
+	struct gs_port *port;
+	unsigned long flags;
+	unsigned int v = 0;
+
+	if (n_ports < 1 || !ports[0].port)
+		return 0xffffffffu;
+	port = ports[0].port;
+	spin_lock_irqsave(&port->port_lock, flags);
+	switch (sel) {
+	case 0: v = (unsigned int)port->write_started; break;
+	case 1: v = (unsigned int)port->write_allocated; break;
+	case 2: v = gs_buf_data_avail(&port->port_write_buf); break;
+	case 3: v = gs_buf_space_avail(&port->port_write_buf); break;
+	case 4: v = (unsigned int)port->open_count; break;
+	case 5: v = list_empty(&port->write_pool) ? 1 : 0; break;
+	case 6: v = port->port_usb ? 1 : 0; break;
+	case 7: v = port->port_usb ? (unsigned int)port->port_usb->suspend_state : 0; break;
+	default: v = 0; break;
+	}
+	spin_unlock_irqrestore(&port->port_lock, flags);
+	return v;
+}
+EXPORT_SYMBOL(zx_gs_console_stat);
 
 '''
 if "zx_gs_console_write" not in s and anchor in s:
