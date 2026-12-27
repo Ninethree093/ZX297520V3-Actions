@@ -274,7 +274,155 @@ else:
     print("WARN: sysctl.c sem_SysEntry anchor not found (already initialised?)")
 PYEOF
 
+# 2c) kernel/printk.c + zx29_uart.c: printk must never block on the ttyS1
+#     console.  zx29_uart_console_putc() busy-waits UART_FR_TXFF without any
+#     bound; on a RAM-booted kernel (dbg22b, and the normal dbg29 build) the
+#     console path stalled the boot inside a pr_info() of zx_pm_context_init
+#     while the debug (ring-only printk) builds booted fine.  Skip the console
+#     drivers from printk (messages still land in the kernel log buffer and
+#     are readable via dmesg / /proc/kmsg) and bound the putc wait as well.
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+p = os.path.join(src, "kernel/printk.c")
+s = open(p, encoding="latin-1").read()
+a = ("\tint lock = !early_boot_irqs_disabled && !irqs_disabled_flags(flags) &&\n"
+     "\t\t(preempt_count() <= 1) && (current->prio > 62);\n")
+b = ("\tint lock = 0; /* zxfix: printk never calls console drivers (unbounded UART TXFF wait) */\n")
+if "int lock = 0; /* zxfix" not in s and s.count(a) == 1:
+    s = s.replace(a, b, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched kernel/printk.c: console_trylock_for_printk lock=0 (no console output from printk)")
+else:
+    print("WARN: printk.c lock anchor count %d or already patched" % s.count(a))
+
+p = os.path.join(src, "drivers/tty/serial/zx29_uart.c")
+s = open(p, encoding="latin-1").read()
+a = ("static void zx29_uart_console_putc(struct uart_port *port, const char c)\n"
+     "{\n"
+     "\twhile (UART_GET_FR(port) & UART_FR_TXFF)\n"
+     "\t\tbarrier();\n"
+     "\tUART_PUT_CHAR(port, c);\n"
+     "}\n")
+b = ("static void zx29_uart_console_putc(struct uart_port *port, const char c)\n"
+     "{\n"
+     "\tunsigned int zx_spin = 0;\n"
+     "\twhile (UART_GET_FR(port) & UART_FR_TXFF) {\n"
+     "\t\tif (++zx_spin > 200000)\n"
+     "\t\t\treturn;\n"
+     "\t\tbarrier();\n"
+     "\t}\n"
+     "\tUART_PUT_CHAR(port, c);\n"
+     "}\n")
+if "zx_spin > 200000" not in s and s.count(a) == 1:
+    s = s.replace(a, b, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched zx29_uart.c: bounded console_putc TXFF wait")
+else:
+    print("WARN: zx29_uart.c console_putc anchor count %d or already patched" % s.count(a))
+PYEOF
+
 # ---------------------------------------------------------------------------
+# 6) every RAM-booted build (debug or not) must survive the same boot blockers
+#    the pulse-trace build works around, otherwise the kernel never boots:
+#    a) hw spinlock registers read bit0=1 after RAM boot -> bypass the wait
+#       and print which lock was busy;
+#    b) timer refresh ACK polling loops never see their nibble -> bound them.
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+p = os.path.join(src, "arch/arm/mach-zx297520v3/spinlock.c")
+s = open(p, encoding="latin-1").read()
+old = ('   while(ioread32(hwlock_regs[hwid])&0x1);\n'
+       '   tmp = ioread32(hwlock_regs[hwid]);\n')
+new = ('   { unsigned int zx_v = ioread32(hwlock_regs[hwid]);\n'
+       '     if (zx_v & 0x1)\n'
+       '       printk(KERN_INFO "zxfix: hwlock%lu busy val=%08x bypassed\\n", hwid, zx_v); }\n'
+       '   tmp = ioread32(hwlock_regs[hwid]);\n')
+if "zxfix: hwlock" not in s and old in s:
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="latin-1").write(s)
+    print("patched spinlock.c: bypass busy hwlock wait (debug console build)")
+else:
+    print("WARN: spinlock.c anchor missing or already patched")
+
+p = os.path.join(src, "arch/arm/mach-zx297520v3/include/mach/timex.h")
+s = open(p, encoding="latin-1").read()
+old = ("\twhile(((ioread32(base+ACK_REG)>>4) & 0xf) != (tmp & 0xf))\n"
+       "\t{\n"
+       "\t\tcnt = 10;\n"
+       "\t\twhile(cnt--);\n"
+       "\t}\n")
+new = ("\t{ unsigned int zx_rg = 0;\n"
+       "\twhile(((ioread32(base+ACK_REG)>>4) & 0xf) != (tmp & 0xf))\n"
+       "\t{\n"
+       "\t\tcnt = 10;\n"
+       "\t\twhile(cnt--);\n"
+       "\t\tif (++zx_rg > 20000) {\n"
+       "\t\t\tprintk(KERN_INFO \"zxfix: timer refresh ACK timeout base=%p\\n\", base);\n"
+       "\t\t\tbreak;\n"
+       "\t\t}\n"
+       "\t} }\n")
+if "zxfix: timer refresh" not in s and s.count(old) == 3:
+    s = s.replace(old, new)
+    open(p, "w", encoding="latin-1").write(s)
+    print("patched timex.h: bounded timer refresh ACK loops (debug console build)")
+else:
+    print("WARN: timex.h anchor count %d or already patched" % s.count(old))
+
+# 6b) zxfix: ap_timer3 (32K clocksource) never acks REFRESH after RAM boot
+#     -> its counter is frozen, ktime never advances, hrtimer/tick-scheduler
+#     stops and msleep() never wakes.  Use the 26M ap_timer4 (same block,
+#     working handshake) as clocksource instead.
+if "SOURCE_CLK_PERSISTENT\t\t0" not in s:
+    a = "#define SOURCE_CLK_PERSISTENT\t\t1\n"
+    if s.count(a) == 1:
+        s = s.replace(a, "#define SOURCE_CLK_PERSISTENT\t\t0 /* zxfix: 32K ap_timer3 frozen, use ap_timer4 */\n", 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched timex.h: clocksource -> zx29_ap_timer4 @ 3.25MHz (SOURCE_CLK_PERSISTENT 0)")
+    else:
+        print("WARN: timex.h SOURCE_CLK_PERSISTENT anchor count %d" % s.count(a))
+else:
+    print("WARN: timex.h SOURCE_CLK_PERSISTENT already 0")
+PYEOF
+
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+# 7g) dbg25 (all builds): the public source tree's spi_nor_ids table lacks the 8MB NOR
+#     parts the stock kernel knows (UZ901 has a 0x5e5017 HS25LQ64A).  Add the
+#     five extra entries decoded from the stock kernel's flash_info table so
+#     spi-nor-dt probes OK and cmdline mtdparts (mtdblock4 rootfs) appear.
+p = os.path.join(src, "drivers/mtd/spi-nor/spi-nor.c")
+s = open(p, encoding="latin-1").read()
+if "0x5e5017" not in s:
+    a = '\t{"FM25M4AA", INFO(0xF84218, 0, 32 * 1024, 512, SPI_NOR_QUAD_READ)},\n\t{},\n'
+    add = ('\t{"FM25M4AA", INFO(0xF84218, 0, 32 * 1024, 512, SPI_NOR_QUAD_READ)},\n'
+           '\t/* zxfix dbg25: 8MB NOR ids taken from the stock kernel table */\n'
+           '\t{"P25Q64SL", INFO(0x856017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{"BY25FQ64EL", INFO(0x686017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{"HS25LQ64A", INFO(0x5e5017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{"XM25LU64C", INFO(0x164117, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{"SK25LP128", INFO(0x257018, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{},\n')
+    if s.count(a) == 1:
+        s = s.replace(a, add, 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched spi-nor.c: added 8MB NOR ids (0x5e5017 etc.)")
+    else:
+        print("WARN: spi-nor.c table anchor count %d" % s.count(a))
+else:
+    print("WARN: spi-nor.c already has 0x5e5017")
+PYEOF
+
 # 3b. optional RAM-boot debug console: printk -> RAM ring -> g_serial CDC-ACM
 #     (enabled with DEBUG_USB_CONSOLE=1; see uz901_8m_debug.fragment)
 # ---------------------------------------------------------------------------
@@ -889,72 +1037,6 @@ else:
     print("WARN: f_serial.c anchor missing or already patched")
 PYEOF
 
-# 6) debug console build must survive the same boot blockers the pulse-trace
-#    build works around, otherwise the gadget (and the log) is never reached:
-#    a) hw spinlock registers read bit0=1 after RAM boot -> bypass the wait
-#       and print which lock was busy;
-#    b) timer refresh ACK polling loops never see their nibble -> bound them.
-python3 - "$SRC" <<'PYEOF'
-import os
-import sys
-
-src = sys.argv[1]
-
-p = os.path.join(src, "arch/arm/mach-zx297520v3/spinlock.c")
-s = open(p, encoding="latin-1").read()
-old = ('   while(ioread32(hwlock_regs[hwid])&0x1);\n'
-       '   tmp = ioread32(hwlock_regs[hwid]);\n')
-new = ('   { unsigned int zx_v = ioread32(hwlock_regs[hwid]);\n'
-       '     if (zx_v & 0x1)\n'
-       '       printk(KERN_INFO "zxfix: hwlock%lu busy val=%08x bypassed\\n", hwid, zx_v); }\n'
-       '   tmp = ioread32(hwlock_regs[hwid]);\n')
-if "zxfix: hwlock" not in s and old in s:
-    s = s.replace(old, new, 1)
-    open(p, "w", encoding="latin-1").write(s)
-    print("patched spinlock.c: bypass busy hwlock wait (debug console build)")
-else:
-    print("WARN: spinlock.c anchor missing or already patched")
-
-p = os.path.join(src, "arch/arm/mach-zx297520v3/include/mach/timex.h")
-s = open(p, encoding="latin-1").read()
-old = ("\twhile(((ioread32(base+ACK_REG)>>4) & 0xf) != (tmp & 0xf))\n"
-       "\t{\n"
-       "\t\tcnt = 10;\n"
-       "\t\twhile(cnt--);\n"
-       "\t}\n")
-new = ("\t{ unsigned int zx_rg = 0;\n"
-       "\twhile(((ioread32(base+ACK_REG)>>4) & 0xf) != (tmp & 0xf))\n"
-       "\t{\n"
-       "\t\tcnt = 10;\n"
-       "\t\twhile(cnt--);\n"
-       "\t\tif (++zx_rg > 20000) {\n"
-       "\t\t\tprintk(KERN_INFO \"zxfix: timer refresh ACK timeout base=%p\\n\", base);\n"
-       "\t\t\tbreak;\n"
-       "\t\t}\n"
-       "\t} }\n")
-if "zxfix: timer refresh" not in s and s.count(old) == 3:
-    s = s.replace(old, new)
-    open(p, "w", encoding="latin-1").write(s)
-    print("patched timex.h: bounded timer refresh ACK loops (debug console build)")
-else:
-    print("WARN: timex.h anchor count %d or already patched" % s.count(old))
-
-# 6b) zxfix: ap_timer3 (32K clocksource) never acks REFRESH after RAM boot
-#     -> its counter is frozen, ktime never advances, hrtimer/tick-scheduler
-#     stops and msleep() never wakes.  Use the 26M ap_timer4 (same block,
-#     working handshake) as clocksource instead.
-if "SOURCE_CLK_PERSISTENT\t\t0" not in s:
-    a = "#define SOURCE_CLK_PERSISTENT\t\t1\n"
-    if s.count(a) == 1:
-        s = s.replace(a, "#define SOURCE_CLK_PERSISTENT\t\t0 /* zxfix: 32K ap_timer3 frozen, use ap_timer4 */\n", 1)
-        open(p, "w", encoding="latin-1").write(s)
-        print("patched timex.h: clocksource -> zx29_ap_timer4 @ 3.25MHz (SOURCE_CLK_PERSISTENT 0)")
-    else:
-        print("WARN: timex.h SOURCE_CLK_PERSISTENT anchor count %d" % s.count(a))
-else:
-    print("WARN: timex.h SOURCE_CLK_PERSISTENT already 0")
-PYEOF
-
 python3 - "$SRC" <<'PYEOF'
 import os
 import sys
@@ -1159,37 +1241,6 @@ else:
     print("WARN: panic.c already parks")
 PYEOF
 
-python3 - "$SRC" <<'PYEOF'
-import os
-import sys
-
-src = sys.argv[1]
-
-# 7g) dbg25: the public source tree's spi_nor_ids table lacks the 8MB NOR
-#     parts the stock kernel knows (UZ901 has a 0x5e5017 HS25LQ64A).  Add the
-#     five extra entries decoded from the stock kernel's flash_info table so
-#     spi-nor-dt probes OK and cmdline mtdparts (mtdblock4 rootfs) appear.
-p = os.path.join(src, "drivers/mtd/spi-nor/spi-nor.c")
-s = open(p, encoding="latin-1").read()
-if "0x5e5017" not in s:
-    a = '\t{"FM25M4AA", INFO(0xF84218, 0, 32 * 1024, 512, SPI_NOR_QUAD_READ)},\n\t{},\n'
-    add = ('\t{"FM25M4AA", INFO(0xF84218, 0, 32 * 1024, 512, SPI_NOR_QUAD_READ)},\n'
-           '\t/* zxfix dbg25: 8MB NOR ids taken from the stock kernel table */\n'
-           '\t{"P25Q64SL", INFO(0x856017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
-           '\t{"BY25FQ64EL", INFO(0x686017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
-           '\t{"HS25LQ64A", INFO(0x5e5017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
-           '\t{"XM25LU64C", INFO(0x164117, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
-           '\t{"SK25LP128", INFO(0x257018, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
-           '\t{},\n')
-    if s.count(a) == 1:
-        s = s.replace(a, add, 1)
-        open(p, "w", encoding="latin-1").write(s)
-        print("patched spi-nor.c: added 8MB NOR ids (0x5e5017 etc.)")
-    else:
-        print("WARN: spi-nor.c table anchor count %d" % s.count(a))
-else:
-    print("WARN: spi-nor.c already has 0x5e5017")
-PYEOF
 fi
 
 # ---------------------------------------------------------------------------
