@@ -1138,6 +1138,38 @@ if "zx_bootlog_park" not in s:
 else:
     print("WARN: panic.c already parks")
 PYEOF
+
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+# 7g) dbg25: the public source tree's spi_nor_ids table lacks the 8MB NOR
+#     parts the stock kernel knows (UZ901 has a 0x5e5017 HS25LQ64A).  Add the
+#     five extra entries decoded from the stock kernel's flash_info table so
+#     spi-nor-dt probes OK and cmdline mtdparts (mtdblock4 rootfs) appear.
+p = os.path.join(src, "drivers/mtd/spi-nor/spi-nor.c")
+s = open(p, encoding="latin-1").read()
+if "0x5e5017" not in s:
+    a = '\t{"FM25M4AA", INFO(0xF84218, 0, 32 * 1024, 512, SPI_NOR_QUAD_READ)},\n\t{},\n'
+    add = ('\t{"FM25M4AA", INFO(0xF84218, 0, 32 * 1024, 512, SPI_NOR_QUAD_READ)},\n'
+           '\t/* zxfix dbg25: 8MB NOR ids taken from the stock kernel table */\n'
+           '\t{"P25Q64SL", INFO(0x856017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{"BY25FQ64EL", INFO(0x686017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{"HS25LQ64A", INFO(0x5e5017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{"XM25LU64C", INFO(0x164117, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{"SK25LP128", INFO(0x257018, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+           '\t{},\n')
+    if s.count(a) == 1:
+        s = s.replace(a, add, 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched spi-nor.c: added 8MB NOR ids (0x5e5017 etc.)")
+    else:
+        print("WARN: spi-nor.c table anchor count %d" % s.count(a))
+else:
+    print("WARN: spi-nor.c already has 0x5e5017")
+PYEOF
 fi
 
 # ---------------------------------------------------------------------------
