@@ -441,8 +441,36 @@ static int zx_bootlog_thread(void *arg)
 				/* sleep until gserial_connect() reports port_usb
 				 * (timers/msleep do not wake in this kernel) */
 				wait_for_completion(&zx_bl_conn);
-				printk(KERN_INFO "ZWR woke head=%u tail=%u sent=%u\n",
-				       zx_bootlog_head, zx_bootlog_tail, zx_bootlog_sent);
+				{
+					char hb[220];
+					int hn;
+					unsigned int tg = zx_bootlog_tail % ZX_BOOTLOG_SIZE;
+					unsigned int hg = zx_bootlog_head >= 4 ?
+						((zx_bootlog_head - 4) % ZX_BOOTLOG_SIZE) : 0;
+					zx_gs_console_room();
+					hn = snprintf(hb, sizeof(hb),
+						"ZXD1 head=%u tail=%u sent=%u conn=%d\n",
+						zx_bootlog_head, zx_bootlog_tail,
+						zx_bootlog_sent, zx_bl_connected);
+					if (hn > 0)
+						zx_gs_console_write(hb, hn);
+					hn = snprintf(hb, sizeof(hb),
+						"ZXD2 t[%u]=%02x%02x%02x%02x h-4[%u]=%02x%02x%02x%02x\n",
+						tg, (u8)zx_bootlog_ring[tg],
+						(u8)zx_bootlog_ring[(tg + 1) % ZX_BOOTLOG_SIZE],
+						(u8)zx_bootlog_ring[(tg + 2) % ZX_BOOTLOG_SIZE],
+						(u8)zx_bootlog_ring[(tg + 3) % ZX_BOOTLOG_SIZE],
+						hg, (u8)zx_bootlog_ring[hg],
+						(u8)zx_bootlog_ring[(hg + 1) % ZX_BOOTLOG_SIZE],
+						(u8)zx_bootlog_ring[(hg + 2) % ZX_BOOTLOG_SIZE],
+						(u8)zx_bootlog_ring[(hg + 3) % ZX_BOOTLOG_SIZE]);
+					if (hn > 0)
+						zx_gs_console_write(hb, hn);
+					hn = snprintf(hb, sizeof(hb),
+						"ZXD3 end\n");
+					if (hn > 0)
+						zx_gs_console_write(hb, hn);
+				}
 			} else {
 				int i;
 				for (i = 0; i < 20; i++) {
@@ -706,13 +734,16 @@ int zx_gs_console_room(void)
 	if (n_ports < 1 || !ports[0].port)
 		return 0;
 	port = ports[0].port;
-	if (!port->port_usb)
+	if (!port->port_usb || port->port_usb->suspend_state == 1)
 		return 0;
 	if (zx_gs_console_setup(port))
 		return 0;
 	spin_lock_irqsave(&port->port_lock, flags);
-	if (port->port_usb && port->port_write_buf.buf_buf)
+	if (port->port_usb && port->port_write_buf.buf_buf) {
+		if (gs_buf_data_avail(&port->port_write_buf) > 0)
+			gs_start_tx(port);
 		room = (int)gs_buf_space_avail(&port->port_write_buf);
+	}
 	spin_unlock_irqrestore(&port->port_lock, flags);
 	return room;
 }
@@ -728,7 +759,8 @@ int zx_gs_console_write(const char *buf, int count)
 		return -ENODEV;
 	port = ports[0].port;
 	spin_lock_irqsave(&port->port_lock, flags);
-	if (port->port_usb && port->port_write_buf.buf_buf) {
+	if (port->port_usb && port->port_usb->suspend_state != 1 &&
+	    port->port_write_buf.buf_buf) {
 		unsigned int room = gs_buf_space_avail(&port->port_write_buf);
 		if (count > (int)room)
 			count = (int)room;
