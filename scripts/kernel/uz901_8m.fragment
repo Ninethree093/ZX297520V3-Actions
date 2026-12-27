@@ -222,7 +222,13 @@ CONFIG_RFKILL=y
 CONFIG_RFKILL_PM=y
 CONFIG_AIC8800_WLAN_SUPPORT=y
 CONFIG_AIC8800=y
-# CONFIG_AIC8800_MIFI_EN is not set
+# dbg28: the stock UZ901 kernel contains the "aic_mifi_en"/"aic_mifi_power_en"
+# strings (and no "aic_ufi_*" ones), i.e. it was built with AIC8800_MIFI_EN=y.
+# That branch of aic8800_wifi_enable()/re_enable() toggles GPIO 85 (chip EN)
+# and GPIO 130 (power EN); without it pwr_ctrl.c drives GPIO 123/129 instead,
+# the AIC8800 stays unpowered and mmc0 sees no SDIO card ("host doesn't
+# support card's voltages" / error -22 on every rescan).
+CONFIG_AIC8800_MIFI_EN=y
 CONFIG_AIC8800_SDIO_TX_AGGR=y
 CONFIG_AIC8800_SDIO_RX_AGGR=y
 # CONFIG_BCMDHD is not set

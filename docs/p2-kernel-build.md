@@ -113,3 +113,27 @@
   - ZX297520V3（V3T）为**单核** Cortex-A7，V3V 才是双核；芯片内 AP（用户应用处理器）与 CAP/PS（协议栈处理器）分离，Linux 跑在 AP 侧，基带协议栈在 PS 侧 —— 对应源码里的 `ARCH_ZX297520V3_CAP` / `ICP_CHANNEL_PSM` / `zDrvRpMsg_*` 等。
   - 百度百科参数：28nm LTE Cat4 基带 SoC，内置 LPDDR2，支持 Linux OS，接口含 RMII/USB 2.0/UART/I2C/SDIO 3.0 等。
   - UZ901 v1.6 资料（`Mio-sha512/uz901-v1.6`）与 CSDN 相关文章提供了分区、刷机与硬件细节，与本仓库 `docs/flash-and-rescue.md`、`docs/kernel-analysis.md` 一致。
+
+## 8. 真机调试进展（2026-12-26 ~ 12-27，dbg22 → dbg27）
+
+> 调试手段：`DEBUG_USB_CONSOLE=1` 构建调试内核（`workflow_dispatch` 输入 `debug_console=true`，
+> 产物名 `Linux-3.4.110-rt140-dbg`，gadget CDC-ACM `0525:a4a8`，`zx_bootlog` 128KB RAM 环 +
+> 回放线程把每条 printk 经 USB 送出）；宿主 `ramboot_test.py --debug-log FILE` 抓日志。
+> 全程只走 RAM 引导（`u-boot_state.bin` bootm 到 `0x20448000`），不写 flash。
+
+### 8.1 硬件更正
+
+实测 `MIDR = 0x410fd034`：ZX297520V3 是 **ARM Cortex-A53 r0p4**（AArch32 only、EL3、无 EL2、
+无 VFP/NEON、GICv3），不是第 7.2 节旧资料写的单核 Cortex-A7；内核仍用 `arch/arm` 32 位构建。
+
+### 8.2 定位与修复时间线
+
+| 版本 | 关键发现 / 修复 | 结果 |
+|---|---|---|
+| dbg22 | ① `arch/arm/mach-zx297520v3/spinlock.c`：RAM 引导后 hw spinlock 寄存器 bit0 恒为 1 → 绕过忙等并打印；② `mach/timex.h`：timer REFRESH ACK 轮询无界 → 加 20000 次上限；③ **clocksource 修复**：32K `ap_timer3` 在 RAM 引导后 REFRESH 不应答、计数器冻结（ktime 不走 → tick/hrtimer 停、`msleep` 不醒）→ `SOURCE_CLK_PERSISTENT=0`，改用同块 26M `ap_timer4`（3.25MHz）作 clocksource | 内核走过时间子系统 |
+| dbg22b | 300s 连续抓取停在 `spi_nor_probe` 前 12284B（设备停止发包）。反汇编 `zx_pm_context_init`/`get_device_memory` 排除 5120B watermark BUG；实为 `zx_pm_init` 的 printk 走 console 路径（`console_trylock_for_printk` → `console_unlock` → `zx29_uart_console_putc` 忙等 `UART_FR_TXFF`）在 PREEMPT_RT 下死锁 | 定位 console 死锁 |
+| dbg23 | `kernel/printk.c` hook 改 **ring-only**：`zx_bootlog_add()` 后直接 `printk_cpu=UINT_MAX; raw_spin_unlock(&logbuf_lock); lockdep_on(); local_irq_restore(flags); return printed_len;`，永不进 console 路径；`zx_pm_init` 各子步骤前后、`zx_pm_context_init` 首尾加 `ZXP` 标记 | 启动快到宿主打开串口前就 `panic("No init found")` → 0 字节（反向证明 console 死锁已解） |
+| dbg24 | `zx_bootlog_park()`：`panic()` 与 `init_post` 的 `panic("No init found")` 改为「开 IRQ + `msleep(500)` 死循环」，让回放线程继续送环；宿主 `ramboot_test.py` 打开调试串口线程化（90s 重试）、`read` 异常不退出 | 完整启动：`zx_pm_init` 全过（17 次 alloc 共 4412B）、所有 initcall 通过、`ZXM basic_setup_done` → `VFS: Cannot open root device "mtdblock4"`（`spi-nor-dt: JEDEC ids: 5e, 50, 17` 未识别，`probe failed -2`） |
+| dbg25 | `drivers/mtd/spi-nor/spi-nor.c` 32K 表补 5 个 stock 实测支持的 8MB NOR：`P25Q64SL 0x856017`、`BY25FQ64EL 0x686017`、`HS25LQ64A 0x5e5017`、`XM25LU64C 0x164117`、`SK25LP128 0x257018`（均 `32K×256, QUAD_READ`） | `HS25LQ64A (8192 Kbytes)` → 6 个 cmdlinepart 分区 → `VFS: Mounted root (squashfs) on 31:4` → 原厂 `/sbin/init`、`nvserver` 起来（**首次在自编内核上跑原厂 rootfs**）。新问题：① jffs2 `compression type 0x08 not available` 刷屏；② `nvserver` 在 `read_only_partitons_table_init` 的 `strcmp` 崩（`read_only_partition_name` 被 autostub 成函数） |
+| dbg26 | fragment 加 `CONFIG_JFFS2_COMPRESSION_OPTIONS=y`、`CONFIG_JFFS2_LZMA=y`、`CONFIG_PARTS_GUARD=y`（nvrofs mtd1 是 LZMA jffs2；`partition_guard.c` 必须编进来）；宿主 `usb_present()` 加 pyserial `list_ports` 兜底 | jffs2 报错消失、zram swap 12284k 正常；新 oops：`rc`(pid 633) 写 `/proc/sys/kernel/sysentry` → `proc_sysentry_dointvec_minmax` → `up(&sem_SysEntry)` 空指针（`__up.isra.0+0xc`，`r0=0`），因为 `kernel/sysctl.c` 里 `sem_SysEntry` 从未初始化 |
+| dbg27 | `kernel/sysctl.c`：`struct semaphore sem_SysEntry = __SEMAPHORE_INITIALIZER(sem_SysEntry, 0);`；workflow 产物 path 加 `out-kernel/System.map`（以后不再靠 dbg22 map 偏移推算符号） | 见 8.3 |
