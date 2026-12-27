@@ -364,9 +364,9 @@ static volatile int zx_bl_qh, zx_bl_qt;
 static volatile unsigned char zx_bl_q[ZX_BL_QMAX];
 void zx_bl_mark_irq(int id)
 {
-	/* direct guarded pulse (dbg10: queue deferred too late / thread may be
-	 * dead; blocking ~0.9s inside the caller is acceptable for a debug run) */
-	zx_bl_mark(id);
+	/* dbg16: all pulses disabled - detaches reset the host/gadget state and
+	 * drop queued TX data.  Keep the symbol so call sites still link. */
+	(void)id;
 }
 
 void zx_bootlog_add(const char *s, unsigned int n)
@@ -415,16 +415,13 @@ static int zx_bootlog_thread(void *arg)
 	int iters = 0;
 	int had_data;
 
-	zx_bl_mark(1);		/* thread running */
 	while (!kthread_should_stop()) {
 		while (zx_bl_qh != zx_bl_qt) {
 			zx_bl_qh = zx_bl_qh + 1;
 			zx_bl_pulse_ms(300);	/* deferred mark pulse */
 		}
-		if (++iters == 3)
-			zx_bl_mark(2);	/* first loop only (pre-connect) */
-		/* dbg15: no marks after wake - pulses here detach the device
-		 * and make the host reset the queued TX requests again */
+		++iters;
+		/* dbg16: no pulses at all any more */
 		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 		if (zx_bootlog_sent < zx_bootlog_tail)
 			zx_bootlog_sent = zx_bootlog_tail;
@@ -438,8 +435,6 @@ static int zx_bootlog_thread(void *arg)
 			had_data = 1;
 		}
 		raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
-		if (had_data)
-			zx_bl_mark(18);	/* ring buffer had data to send */
 
 		if (!n || zx_gs_console_room() <= 0) {
 			if (!zx_bl_connected) {
@@ -484,7 +479,6 @@ static int __init zx_bootlog_init(void)
 {
 	struct task_struct *t;
 
-	zx_bl_mark(0);		/* initcall reached */
 	t = kthread_run(zx_bootlog_thread, NULL, "zxbootlog");
 	if (IS_ERR(t))
 		pr_err("zx_bootlog: kthread_run failed\n");
