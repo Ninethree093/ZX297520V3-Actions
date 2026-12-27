@@ -215,7 +215,9 @@ s = open(p, encoding="latin-1").read()
 if "zx_bt_pulse" not in s:
     h = "asmlinkage void __init start_kernel(void)\n{\n"
     assert h in s, "main.c: start_kernel anchor missing"
-    s = s.replace(h, "extern void zx_bt_pulse(void);\n\n" + h, 1)
+    inc = "#include <linux/init.h>\n"
+    assert s.count(inc) == 1, "main.c: init.h include anchor count %d" % s.count(inc)
+    s = s.replace(inc, inc + "\nextern void zx_bt_pulse(void);\n", 1)
     marks = [
         ("\tsetup_arch(&command_line);\n", "after setup_arch"),
         ("\ttrap_init();\n\tmm_init();\n", "after mm_init"),
