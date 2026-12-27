@@ -378,7 +378,7 @@ static int __init zx_bootlog_init(void)
 		pr_err("zx_bootlog: kthread_run failed\n");
 	return 0;
 }
-late_initcall(zx_bootlog_init);
+subsys_initcall(zx_bootlog_init); /* early: must start before a blocking device_initcall */
 '''
 p = os.path.join(src, "drivers/usb/gadget/zx_bootlog.c")
 open(p, "w", encoding="utf-8", newline="\n").write(bootlog_c)
