@@ -34,8 +34,8 @@ bt_c = r'''/*
 
 #define ZX_BT_DCTL_ADDR	0xf8700804UL
 #define ZX_BT_SDIS	(1u << 1)
-#define ZX_BT_OFF_MS	700
-#define ZX_BT_ON_MS	3000
+#define ZX_BT_OFF_MS	300	/* SDIS=1 (detach)   - fast trace mode */
+#define ZX_BT_ON_MS	500	/* SDIS=0 (attach)    */
 
 static inline unsigned long long zx_bt_cntpct(void)
 {
@@ -92,6 +92,16 @@ void zx_bt_pulse(void)
 	v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 	__raw_writel(v & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
 	zx_bt_wait_ms(ZX_BT_ON_MS);
+}
+
+/* one-shot marker: a bounded hardware polling loop timed out */
+int zx_bt_rto_flag;
+void zx_bt_rto_once(void)
+{
+	if (!zx_bt_rto_flag) {
+		zx_bt_rto_flag = 1;
+		zx_bt_pulse();
+	}
 }
 
 /* dump one byte (bits 31..24 of a register value) as 8 detach pulses:
@@ -399,8 +409,26 @@ if "zx_bt_pulse" not in s:
         s2, n = _re.subn(pat, r"\1\tzx_bt_pulse();\t/* " + tag + " */\n", s, count=1)
         assert n == 1, "zx29_timer.c: call anchor missing: " + call
         s = s2
+    # CS1..CS10: sub-steps inside zx29_clocksource_init()
+    for pat, tag in (
+        (r"(\tclk_set_rate\(cs_wclk, SOURCE_CLOCK_RATE\);\n)", "CS1 after clk_set_rate"),
+        (r"(\tclk_prepare_enable\(cs_wclk\);[^\n]*\n)", "CS2 after clk_prepare_enable"),
+        (r"(\tpr_info\(\"cs_wclk=[^\n]*\n)", "CS3 after pr_info"),
+        (r"(\ttimer_set_load\(CLOCKSOURCE_BASE, 0x7fffffff\);\n)", "CS4 after timer_set_load"),
+        (r"(\ttimer_set_mode\(CLOCKSOURCE_BASE, true\);\n)", "CS5 after timer_set_mode"),
+        (r"(\ttimer_start\(CLOCKSOURCE_BASE\);\n)", "CS6 after timer_start"),
+        (r"([ \t]*ret = clocksource_register_hz\(&timer_clksrc, SOURCE_CLOCK_RATE\);[^\n]*\n)", "CS7 after clocksource_register_hz"),
+        (r"(\tsetup_sched_clock\(zx29_sched_clock_read[^\n]*\n)", "CS8 after setup_sched_clock"),
+        (r"(\tregister_syscore_ops\(&zx29_clocksource_syscore_ops\);\n)", "CS9 after register_syscore_ops"),
+        (r"(\tpersistent_clock_procfs\(\);\n)", "CS10 after persistent_clock_procfs")):
+        num = tag.split(" ")[0][2:]
+        rep = (r"\1\t{ static int zx_cs" + num + "; if (!zx_cs" + num +
+               ") { zx_cs" + num + " = 1; zx_bt_pulse(); } }\t/* " + tag + " */\n")
+        s2, n = _re.subn(pat, rep, s, count=1)
+        assert n == 1, "zx29_timer.c: clocksource_init anchor missing: " + tag
+        s = s2
     open(p, "w", encoding="latin-1", newline="").write(s)
-    print("patched zx29_timer.c: T0..T5 + R1..R3 pulses")
+    print("patched zx29_timer.c: T0..T5 + R1..R3 + CS1..CS10 pulses")
 else:
     print("WARN: zx29_timer.c already has zx_bt_pulse")
 
@@ -436,4 +464,35 @@ if "zx_bt_pulse" not in s:
     print("patched clk-zx297520v3.c: CE0..CE4 pulses in clk_enable")
 else:
     print("WARN: clk-zx297520v3.c already has zx_bt_pulse")
+
+# ---- 9) mach/timex.h: bound the timer refresh ACK polling loops -----------
+# timer_set_load()/timer_set_mode() call refresh_*_reg() which spins until
+# (ACK_REG>>4)&0xf == REFRESH_REG&0xf.  Observed boot stalls right after
+# "T2 clockevent done" i.e. inside zx29_clocksource_init -> timer_set_load().
+# Cap the polling; a one-shot "RTO" pulse marks that a timeout happened.
+p = os.path.join(src, "arch/arm/mach-zx297520v3/include/mach/timex.h")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_rto_once" not in s:
+    hdr = "#include <mach/iomap.h>\n"
+    assert hdr in s, "timex.h: iomap include anchor missing"
+    s = s.replace(hdr, hdr + "extern void zx_bt_rto_once(void);\n", 1)
+    old = ("\twhile(((ioread32(base+ACK_REG)>>4) & 0xf) != (tmp & 0xf))\n"
+           "\t{\n"
+           "\t\tcnt = 10;\n"
+           "\t\twhile(cnt--);\n"
+           "\t}\n")
+    new = ("\t{ unsigned int zx_rg = 0;\n"
+           "\twhile(((ioread32(base+ACK_REG)>>4) & 0xf) != (tmp & 0xf))\n"
+           "\t{\n"
+           "\t\tcnt = 10;\n"
+           "\t\twhile(cnt--);\n"
+           "\t\tif (++zx_rg > 20000) { zx_bt_rto_once(); break; }\n"
+           "\t} }\n")
+    n = s.count(old)
+    assert n == 3, "timex.h: refresh loop count %d" % n
+    s = s.replace(old, new)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched timex.h: bounded refresh ACK loops (3x) + RTO marker")
+else:
+    print("WARN: timex.h already has zx_bt_rto_once")
 PYEOF
