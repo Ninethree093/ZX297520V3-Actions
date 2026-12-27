@@ -2,8 +2,7 @@
 
 > 状态：**GitHub Actions 的 kernel job 已成功**，从公开源码树 `zx297520v3-mainline/linux-3.4`
 > 编出 UZ901（ZX297520V3 / 8M NOR）可打包的内核，产物大小远低于 imagefs 预算。
-> **真机 RAM 引导仍在排障中**（2026-12-26：已修 ATAG 地址、ATAG_MEM/PHYS_OFFSET、交接待机与 VBAR；
-> 最新怀疑 GIC 安全状态改写，详见 [`ramboot-debug.md`](ramboot-debug.md)）。
+> **尚未在真机上启动验证**（见第 6 节）。
 
 ## 1. 构建入口
 
@@ -86,19 +85,6 @@
 >    （WiFi 热点 / USB RNDIS `0525:a4aa`）判断启动成功。失败后看 `bootm` 之前 U-Boot 的输出即可定位是否加载/校验问题。
 > 5. 通过后再小步替换 imagefs 里的 `cpuap_*.lzma`（先备份、保留原分块回滚）。
 
-### 6.1 2026-12-26 真机排障摘要（详见 `ramboot-debug.md`）
-
-真机 RAM 引导（`u-boot.bin` @ `0x21DF0000` → `loady`/YMODEM → `bootm 0x21000000`）始终表现为
-`Starting kernel ...` 之后没有任何输出、U-Boot 的 `1337:0042` ACM 串口不消失。逐项定位并修复：
-
-1. **ATAG 写到 0**：mainline U-Boot 未设 `bi_boot_params` → 内核回退 `0xc0000100` 无 `ATAG_CORE`。修：`0x20440100`（commit `0a4f9086`）。
-2. **ATAG_MEM 低于 PHYS_OFFSET**：厂商内核 `PLAT_PHYS_OFFSET=0x20440000`，bank 应为 `0x20440000+0x01BC0000`（commit `11128936`）。
-3. **对照实验**：换回原厂内核 `stock_uImage.bin`（从 imagefs 还原）同样无输出 → 问题在 U-Boot 交接而非自编内核。
-4. **TTBCR.EAE**（commit `dc1bb20d`）：LPAE U-Boot 残留；后核对厂商 `v7_ttb_setup` 会自己写 TTBCR=0，属无害但非根因的修复。
-5. **交接待机对齐**（commit `84a02939`）：去掉 `dm_remove_devices_active()`，打印 SCTLR/TTBCR/TTBR/VBAR/MIDR/DACR、清理 `0x01306170..7c` hwlock 陈旧位。
-6. **VBAR 恢复**：厂商内核用高向量（SCTLR.V=1）且不写 VBAR，跳转前恢复 `0xFFFF0000`（仍未解决）。
-7. **GIC 安全状态**（最新，commit `f2dd873`）：跳过 `zx_gic_secure_setup()`（原本写 `GICD_CTLR=ARE_NS|DS`、SCR_EL3.NS、ICC_SRE、PPI 模式），保持 BootROM 留给原厂 loader 的 GICv2 兼容状态；跳转前打印 `zx pre-jump: GICD_CTLR=...`。**截至 2026-12-26 12:24 尚无该轮真机结果。**
-
 ## 7. 芯片与社区资料
 
 ### 7.1 OpenWrt 论坛帖（2026-12-25 用户提供，非常有用）
@@ -124,6 +110,6 @@
 ### 7.2 其他公开资料
 
 - 酷安站内搜索 `ZX297520V3` 未能直接打开（`coolapk.com/search?q=...` 返回页面不存在），没有拿到酷安原帖；以下为可交叉验证的公开资料：
-  - ZX297520V3（V3T）为**单核 Cortex-A53 r0p4**（实测 MIDR `0x410fd034`，仅运行在 AArch32 模式、无 EL2、无 VFP/NEON；V3V 双核），硬件为 GICv3 但厂商 3.4 内核使用 GICv2 风格驱动；芯片内 AP（用户应用处理器）与 CAP/PS（协议栈处理器）分离，Linux 跑在 AP 侧，基带协议栈在 PS 侧 —— 对应源码里的 `ARCH_ZX297520V3_CAP` / `ICP_CHANNEL_PSM` / `zDrvRpMsg_*` 等。
+  - ZX297520V3（V3T）为**单核** Cortex-A7，V3V 才是双核；芯片内 AP（用户应用处理器）与 CAP/PS（协议栈处理器）分离，Linux 跑在 AP 侧，基带协议栈在 PS 侧 —— 对应源码里的 `ARCH_ZX297520V3_CAP` / `ICP_CHANNEL_PSM` / `zDrvRpMsg_*` 等。
   - 百度百科参数：28nm LTE Cat4 基带 SoC，内置 LPDDR2，支持 Linux OS，接口含 RMII/USB 2.0/UART/I2C/SDIO 3.0 等。
   - UZ901 v1.6 资料（`Mio-sha512/uz901-v1.6`）与 CSDN 相关文章提供了分区、刷机与硬件细节，与本仓库 `docs/flash-and-rescue.md`、`docs/kernel-analysis.md` 一致。

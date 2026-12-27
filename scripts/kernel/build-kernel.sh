@@ -808,6 +808,14 @@ hook = ("\n#ifdef CONFIG_USB_GADGET\n"
         "\t{\n"
         "\t\textern void zx_bootlog_add(const char *s, unsigned int n);\n"
         "\t\tzx_bootlog_add(printk_buf, (unsigned int)printed_len);\n"
+        "\t\t/* zxfix dbg23: ring-only printk.  Never enter the console path\n"
+        "\t\t * (console_trylock_for_printk -> console_unlock -> UART write);\n"
+        "\t\t * the debug build streams everything through the USB ring. */\n"
+        "\t\tprintk_cpu = UINT_MAX;\n"
+        "\t\traw_spin_unlock(&logbuf_lock);\n"
+        "\t\tlockdep_on();\n"
+        "\t\tlocal_irq_restore(flags);\n"
+        "\t\treturn printed_len;\n"
         "\t}\n"
         "#endif\n")
 if "zx_bootlog_add" not in s and anchor in s:
@@ -1024,6 +1032,61 @@ if "ZXIC" not in s:
         print("WARN: main.c do_one_initcall anchor count %d" % s.count(a))
 else:
     print("WARN: main.c already has ZXIC")
+PYEOF
+
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+# 7d) dbg23: fine-grained marks around every sub-step of zx_pm_init so the
+#     last ring line shows exactly which call stalls once printk no longer
+#     goes through the UART console path.
+p = os.path.join(src, "drivers/soc/zte/power/zx-pm.c")
+s = open(p, encoding="latin-1").read()
+if "ZXP enter " not in s:
+    fns = ["zx_suspend_init();",
+           "zx_pm_context_init();",
+           "pm_init_l2_and_scu();",
+           "pm_sram_init();",
+           "pm_debug_init();",
+           "zx_cpuidle_init();",
+           "pm_uart_createtimer();",
+           "idle_notifier_register(&zx_pm_pre__idle_nb);"]
+    ok = True
+    for fn in fns:
+        name = fn.split("(")[0]
+        if s.count(fn) != 1:
+            print("WARN: zx-pm.c anchor %s count %d" % (fn, s.count(fn)))
+            ok = False
+            continue
+        s = s.replace(fn,
+                      'printk("ZXP enter %s\\n");\n\t%s\n\tprintk("ZXP done %s\\n");'
+                      % (name, fn, name), 1)
+    if ok:
+        open(p, "w", encoding="latin-1", newline="").write(s)
+        print("patched zx-pm.c: ZXP marks around zx_pm_init sub-steps")
+else:
+    print("WARN: zx-pm.c already has ZXP marks")
+
+# 7e) dbg23: mark the per-cpu context loop in zx_pm_context_init
+p = os.path.join(src, "drivers/soc/zte/power/zx-pm-context.c")
+s = open(p, encoding="latin-1").read()
+if "ZXP ctx " not in s:
+    a = 'pr_info("[SLP] Power/PM_CONTEXT_INIT \\n");'
+    if s.count(a) == 1:
+        s = s.replace(a, a + "\n\tprintk(\"ZXP ctx wakeup_setup_begin\\n\");", 1)
+    a2 = "\tpr_info(\"[SLP] Power/PM_CONTEXT_INIT END\\n\");"
+    if s.count(a2) == 1:
+        s = s.replace(a2, "\tprintk(\"ZXP ctx before_end_mark\\n\");\n" + a2, 1)
+    if "ZXP ctx " in s:
+        open(p, "w", encoding="latin-1", newline="").write(s)
+        print("patched zx-pm-context.c: ZXP ctx marks")
+    else:
+        print("WARN: zx-pm-context.c anchors missing")
+else:
+    print("WARN: zx-pm-context.c already has ZXP marks")
 PYEOF
 fi
 

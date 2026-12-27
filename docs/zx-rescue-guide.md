@@ -12,7 +12,7 @@
 
 | 项目 | 说明 |
 |---|---|
-| **已实测设备** | ZTE **UZ901** 随身 WiFi，主板 **V1.6**，SoC **ZX297520V3**（Cortex-A53 r0p4，AArch32 模式、软浮点、无 VFP/NEON，硬件为 GICv3 但原厂 3.4 内核走 GICv2 兼容寄存器），**8MB SPI NOR**（ZD25LQ64A / 0x5E4017），32MB RAM，6 个分区（zloader / nvrofs / uboot / imagefs / rootfs / userdata） |
+| **已实测设备** | ZTE **UZ901** 随身 WiFi，主板 **V1.6**，SoC **ZX297520V3**（Cortex-A7，ARMv7 软浮点），**8MB SPI NOR**（ZD25LQ64A / 0x5E4017），32MB RAM，6 个分区（zloader / nvrofs / uboot / imagefs / rootfs / userdata） |
 | **兼容范围** | 其它 **ZX297520V3 + SPI NOR** 的 ZTE 设备（如 MF920U 等同平台机型），只要：① BootROM 下载协议一致（SYNC `0x5A`/ACK `0xA5`，DOWNLOAD `0x7A`，RUN `0x8A`，WRITE32 `0x6A`）；② 允许用 CVE-2026-40003 绕过 secure boot 后从 SRAM 引导 openloader；③ 能跑内嵌的 `uboot_failsafe`（RNDIS + Web） |
 | **如何适配其它机型** | 连上设备后，脚本会读取 `/get_flash_info`（闪存型号与容量）和 `/get_partitions`（各分区 offset / size），**以设备报告为准**校验镜像大小与分区是否存在；UZ901 的 8MB 分区表只用于本地预检和提示，不写死 |
 | **不适用** | ❌ ZX297520V3 的 **NAND / eMMC** 版本（`uboot_failsafe` 只驱动 SPI NOR）；❌ 其它 SoC（ZX297510 等，除非自备 `--stage1/--stage2` 并自行确认地址）；❌ 无法用 Joselito 漏洞绕过的 secure boot 固件；❌ `zloader` 分区（脚本**拒绝写**） |
