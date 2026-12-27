@@ -427,14 +427,9 @@ static int zx_bootlog_thread(void *arg)
 		}
 		if (++iters == 3)
 			zx_bl_mark(2);	/* thread scheduling normally */
-		if (iters == 10)
-			zx_bl_mark(14);	/* loop alive at iter 10 */
-		if (iters == 30)
-			zx_bl_mark(15);	/* loop alive at iter 30 */
-		if (iters == 60)
-			zx_bl_mark(16);	/* loop alive at iter 60 */
-		if (iters == 120)
-			zx_bl_mark(13);	/* thread still alive late in boot */
+		/* dbg13: liveness marks 14/15/16/13 removed - their long
+		 * detaches were hitting the host enumeration window and
+		 * breaking SET_CONFIGURATION (st2 DeviceFailedEnumeration) */
 		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 		if (zx_bootlog_sent < zx_bootlog_tail)
 			zx_bootlog_sent = zx_bootlog_tail;
