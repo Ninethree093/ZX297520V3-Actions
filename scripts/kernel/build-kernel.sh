@@ -281,6 +281,7 @@ bootlog_c = r'''/*
 #include <linux/sched.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <asm/div64.h>
 
 #define ZX_BOOTLOG_SIZE (128 * 1024)
 
@@ -295,7 +296,38 @@ extern int zx_gs_console_write(const char *buf, int count);
 
 /* --- temporary beacon pulses on DWC2 DCTL.SDIS (0xf8700804) --- */
 #define ZX_BL_DCTL	0xf8700804UL
-static unsigned char zx_bl_done[8];
+static unsigned char zx_bl_done[16];
+static inline unsigned long long zx_bl_cntpct(void)
+{
+	unsigned int lo, hi;
+
+	asm volatile("mrrc p15, 0, %0, %1, c14" : "=r" (lo), "=r" (hi));
+	return ((unsigned long long)hi << 32) | lo;
+}
+static unsigned int zx_bl_cntfrq(void)
+{
+	unsigned int v;
+
+	asm volatile("mrc p15, 0, %0, c14, c0, 0" : "=r" (v));
+	if (v == 0 || v > 200000000u)
+		v = 26000000u;
+	return v;
+}
+static void zx_bl_wait_ms(unsigned int ms)
+{
+	unsigned int freq = zx_bl_cntfrq();
+	unsigned long long ticks = freq;
+	unsigned long long t0;
+	unsigned int guard = 0;
+
+	do_div(ticks, 1000);
+	ticks *= ms;
+	t0 = zx_bl_cntpct();
+	while (zx_bl_cntpct() - t0 < ticks) {
+		if (++guard > 0x20000000u)
+			break;
+	}
+}
 static void zx_bl_pulse(void)
 {
 	unsigned long f;
@@ -304,15 +336,15 @@ static void zx_bl_pulse(void)
 	asm volatile("mrs %0, cpsr\n\tcpsid i" : "=r" (f) :: "memory");
 	v = __raw_readl((void __iomem *)ZX_BL_DCTL);
 	__raw_writel(v | (1u << 1), (void __iomem *)ZX_BL_DCTL);
-	mdelay(250);
+	zx_bl_wait_ms(300);
 	v = __raw_readl((void __iomem *)ZX_BL_DCTL);
 	__raw_writel(v & ~(1u << 1), (void __iomem *)ZX_BL_DCTL);
-	mdelay(500);
+	zx_bl_wait_ms(600);
 	asm volatile("msr cpsr_c, %0" :: "r" (f) : "memory");
 }
-static void zx_bl_mark(int id)
+void zx_bl_mark(int id)
 {
-	if (id >= 0 && id < 8 && !zx_bl_done[id]) {
+	if (id >= 0 && id < 16 && !zx_bl_done[id]) {
 		zx_bl_done[id] = 1;
 		zx_bl_pulse();
 	}
@@ -604,6 +636,7 @@ anchor = "static int gs_put_char(struct tty_struct *tty, unsigned char ch)"
 helpers = r'''/* ---- zx_bootlog: let the printk log streamer feed the CDC-ACM IN endpoint
  * directly.  Nobody opens /dev/ttyGS0 inside the kernel, so gs_open() never
  * runs and neither the write buffer nor the TX requests would exist. ---- */
+extern void zx_bl_mark(int id);
 static int zx_gs_console_setup(struct gs_port *port)
 {
 	int ret;
@@ -633,7 +666,10 @@ int zx_gs_console_room(void)
 	port = ports[0].port;
 	if (!port->port_usb)
 		return 0;
-	zx_gs_console_setup(port);
+	zx_bl_mark(5);		/* port_usb connected */
+	if (zx_gs_console_setup(port))
+		return 0;
+	zx_bl_mark(6);		/* buf + TX requests allocated */
 	spin_lock_irqsave(&port->port_lock, flags);
 	if (port->port_usb && port->port_write_buf.buf_buf)
 		room = (int)gs_buf_space_avail(&port->port_write_buf);
