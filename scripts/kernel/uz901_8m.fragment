@@ -249,6 +249,13 @@ CONFIG_JFFS2_FS=y
 CONFIG_JFFS2_FS_WRITEBUFFER=y
 CONFIG_JFFS2_ZLIB=y
 CONFIG_JFFS2_RTIME=y
+# dbg26: stock rootfs/nvrofs compat.  nvrofs (mtd1) is jffs2 using LZMA
+# (compression type 0x08), and drivers/mtd/partition_guard.c must be built -
+# otherwise read_only_partition_name is autostubbed into a function and
+# read_only_partiton_check() (called from nvserver on NOR writes) crashes.
+CONFIG_JFFS2_COMPRESSION_OPTIONS=y
+CONFIG_JFFS2_LZMA=y
+CONFIG_PARTS_GUARD=y
 # CONFIG_UBIFS_FS is not set
 # CONFIG_EXT2_FS is not set
 # CONFIG_EXT3_FS is not set
