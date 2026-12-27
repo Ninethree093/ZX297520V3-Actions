@@ -422,10 +422,9 @@ static int zx_bootlog_thread(void *arg)
 			zx_bl_pulse_ms(300);	/* deferred mark pulse */
 		}
 		if (++iters == 3)
-			zx_bl_mark(2);	/* thread scheduling normally */
-		/* dbg13: liveness marks 14/15/16/13 removed - their long
-		 * detaches were hitting the host enumeration window and
-		 * breaking SET_CONFIGURATION (st2 DeviceFailedEnumeration) */
+			zx_bl_mark(2);	/* first loop only (pre-connect) */
+		/* dbg15: no marks after wake - pulses here detach the device
+		 * and make the host reset the queued TX requests again */
 		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 		if (zx_bootlog_sent < zx_bootlog_tail)
 			zx_bootlog_sent = zx_bootlog_tail;
@@ -447,6 +446,8 @@ static int zx_bootlog_thread(void *arg)
 				/* sleep until gserial_connect() reports port_usb
 				 * (timers/msleep do not wake in this kernel) */
 				wait_for_completion(&zx_bl_conn);
+				printk(KERN_INFO "ZWR woke head=%u tail=%u sent=%u\n",
+				       zx_bootlog_head, zx_bootlog_tail, zx_bootlog_sent);
 			} else {
 				int i;
 				for (i = 0; i < 20; i++) {
@@ -456,14 +457,18 @@ static int zx_bootlog_thread(void *arg)
 			}
 			continue;
 		}
-		zx_bl_mark(3);		/* USB ACM ready, room > 0 */
 		w = zx_gs_console_write(tmp, (int)n);
 		if (w > 0) {
-			zx_bl_mark(4);	/* first bytes queued to UDC */
+			static int zx_w16_first;
 			raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 			if (zx_bootlog_sent < pos + (unsigned int)w)
 				zx_bootlog_sent = pos + (unsigned int)w;
 			raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
+			if (!zx_w16_first) {
+				zx_w16_first = 1;
+				printk(KERN_INFO "ZWR first w=%d n=%u sent=%u head=%u\n",
+				       w, n, zx_bootlog_sent, zx_bootlog_head);
+			}
 		} else {
 			int i;
 			for (i = 0; i < 20; i++) {
@@ -704,19 +709,13 @@ int zx_gs_console_room(void)
 	unsigned long flags;
 	int room = 0;
 
-	if (n_ports < 1 || !ports[0].port) {
-		zx_bl_mark(19);	/* room: no gs port allocated */
+	if (n_ports < 1 || !ports[0].port)
 		return 0;
-	}
 	port = ports[0].port;
-	if (!port->port_usb) {
-		zx_bl_mark(17);	/* room polled, port_usb still NULL */
+	if (!port->port_usb)
 		return 0;
-	}
-	zx_bl_mark(5);		/* port_usb connected */
 	if (zx_gs_console_setup(port))
 		return 0;
-	zx_bl_mark(6);		/* buf + TX requests allocated */
 	spin_lock_irqsave(&port->port_lock, flags);
 	if (port->port_usb && port->port_write_buf.buf_buf)
 		room = (int)gs_buf_space_avail(&port->port_write_buf);
