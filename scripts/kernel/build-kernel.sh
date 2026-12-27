@@ -281,6 +281,7 @@ bootlog_c = r'''/*
 #include <linux/sched.h>
 #include <linux/init.h>
 #include <linux/io.h>
+#include <linux/completion.h>
 #include <asm/div64.h>
 
 #define ZX_BOOTLOG_SIZE (128 * 1024)
@@ -350,6 +351,13 @@ void zx_bl_mark(int id)
 		zx_bl_pulse_ms(200u + 150u * (unsigned int)id);
 	}
 }
+static DECLARE_COMPLETION(zx_bl_conn);
+static volatile int zx_bl_connected;
+void zx_bl_on_connect(void)
+{
+	zx_bl_connected = 1;
+	complete(&zx_bl_conn);
+}
 /* deferred marks: safe to call from UDC/IRQ context; drained by the kthread */
 #define ZX_BL_QMAX 32
 static volatile int zx_bl_qh, zx_bl_qt;
@@ -398,18 +406,6 @@ static void zx_bootlog_copyout(unsigned int pos, char *dst, unsigned int n)
 		memcpy(dst + first, zx_bootlog_ring, n - first);
 }
 
-static void zx_bl_wait_tick(void)
-{
-	int i;
-
-	zx_bl_mark(20);		/* about to enter first sleep substitute */
-	for (i = 0; i < 50; i++) {
-		mdelay(1);
-		yield();
-	}
-	zx_bl_mark(21);		/* sleep substitute returned */
-}
-
 static int zx_bootlog_thread(void *arg)
 {
 	char tmp[2048];
@@ -446,12 +442,18 @@ static int zx_bootlog_thread(void *arg)
 		if (had_data)
 			zx_bl_mark(18);	/* ring buffer had data to send */
 
-		if (!n) {
-			zx_bl_wait_tick();
-			continue;
-		}
-		if (zx_gs_console_room() <= 0) {
-			zx_bl_wait_tick();
+		if (!n || zx_gs_console_room() <= 0) {
+			if (!zx_bl_connected) {
+				/* sleep until gserial_connect() reports port_usb
+				 * (timers/msleep do not wake in this kernel) */
+				wait_for_completion(&zx_bl_conn);
+			} else {
+				int i;
+				for (i = 0; i < 20; i++) {
+					mdelay(1);
+					yield();
+				}
+			}
 			continue;
 		}
 		zx_bl_mark(3);		/* USB ACM ready, room > 0 */
@@ -463,7 +465,11 @@ static int zx_bootlog_thread(void *arg)
 				zx_bootlog_sent = pos + (unsigned int)w;
 			raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
 		} else {
-			zx_bl_wait_tick();
+			int i;
+			for (i = 0; i < 20; i++) {
+				mdelay(1);
+				yield();
+			}
 		}
 	}
 	return 0;
@@ -673,6 +679,7 @@ helpers = r'''/* ---- zx_bootlog: let the printk log streamer feed the CDC-ACM I
  * directly.  Nobody opens /dev/ttyGS0 inside the kernel, so gs_open() never
  * runs and neither the write buffer nor the TX requests would exist. ---- */
 extern void zx_bl_mark(int id);
+extern void zx_bl_on_connect(void);
 static int zx_gs_console_setup(struct gs_port *port)
 {
 	int ret;
@@ -892,7 +899,7 @@ if "zx_bl_mark_irq(7)" not in s:
             print("WARN: u_serial in-ep anchor count %d" % s.count(a))
         a = "\tport->port_usb = gser;\n"
         if s.count(a) == 1:
-            s = s.replace(a, a + "\tzx_bl_mark_irq(8);\n", 1)
+            s = s.replace(a, a + "\tzx_bl_mark_irq(8);\n\t{ extern void zx_bl_on_connect(void); zx_bl_on_connect(); }\n", 1)
         else:
             print("WARN: u_serial port_usb anchor count %d" % s.count(a))
         open(p, "w", encoding="latin-1").write(s)
