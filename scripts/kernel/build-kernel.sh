@@ -283,6 +283,7 @@ bootlog_c = r'''/*
 #include <linux/io.h>
 #include <linux/completion.h>
 #include <asm/div64.h>
+#include <linux/irqflags.h>
 
 #define ZX_BOOTLOG_SIZE (128 * 1024)
 
@@ -491,6 +492,18 @@ static int zx_bootlog_thread(void *arg)
 	}
 	return 0;
 }
+
+/* dbg24: keep the machine alive (IRQs on, scheduling) instead of halting so
+ * the zxbootlog thread can still flush the ring to USB after panic/init_post. */
+void zx_bootlog_park(const char *why)
+{
+	printk("ZXM park: %s\n", why);
+	local_irq_enable();
+	while (1) {
+		msleep(500);
+	}
+}
+EXPORT_SYMBOL(zx_bootlog_park);
 
 static int __init zx_bootlog_init(void)
 {
@@ -1087,6 +1100,43 @@ if "ZXP ctx " not in s:
         print("WARN: zx-pm-context.c anchors missing")
 else:
     print("WARN: zx-pm-context.c already has ZXP marks")
+PYEOF
+
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+
+# 7f) dbg24: never let panic()/init_post halt the CPU - park with IRQs on so
+#     the zxbootlog thread can keep streaming the ring over USB.
+p = os.path.join(src, "init/main.c")
+s = open(p, encoding="latin-1").read()
+a = ('\tpanic("No init found.  Try passing init= option to kernel. "\n'
+     '\t      "See Linux Documentation/init.txt for guidance.");\n')
+if "zx_bootlog_park" not in s:
+    if s.count(a) == 1:
+        s = s.replace(a, '\tprintk("ZXM no_init_found: parking\\n");\n'
+                         '\t{ extern void zx_bootlog_park(const char *); zx_bootlog_park("no_init_found"); }\n', 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched init/main.c: park instead of panic at end of init_post")
+    else:
+        print("WARN: main.c No-init panic anchor count %d" % s.count(a))
+else:
+    print("WARN: main.c already parks")
+
+p = os.path.join(src, "kernel/panic.c")
+s = open(p, encoding="latin-1").read()
+a = "\tbust_spinlocks(0);\n"
+if "zx_bootlog_park" not in s:
+    if s.count(a) == 1:
+        s = s.replace(a, a + '\t{ extern void zx_bootlog_park(const char *); zx_bootlog_park("panic"); }\n', 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched kernel/panic.c: park instead of halting")
+    else:
+        print("WARN: panic.c bust_spinlocks(0) anchor count %d" % s.count(a))
+else:
+    print("WARN: panic.c already parks")
 PYEOF
 fi
 
