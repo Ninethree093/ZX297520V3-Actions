@@ -387,9 +387,9 @@ import re as _re
 p = os.path.join(src, "drivers/clocksource/zx29_timer.c")
 s = open(p, encoding="latin-1").read()
 if "zx_bt_pulse" not in s:
-    anchor = "static void __init zx29_timer_resources_init(void)\n{\n"
-    assert anchor in s, "zx29_timer.c: resources_init anchor missing"
-    s = s.replace(anchor, "extern void zx_bt_pulse(void);\n\n" + anchor, 1)
+    hdr_anchor = "#include <linux/seq_file.h>\n"
+    assert hdr_anchor in s, "zx29_timer.c: seq_file include anchor missing"
+    s = s.replace(hdr_anchor, hdr_anchor + "\nextern void zx_bt_pulse(void);\n", 1)
     for ck, tag in (("cs_pclk","R1"), ("ce_pclk","R2"), ("cd_pclk","R3")):
         pat = r"(\tclk_prepare_enable\(%s\);[^\n]*\n)" % ck
         s2, n = _re.subn(pat, r"\1\tzx_bt_pulse();\t/* " + tag + " enabled */\n", s, count=1)
