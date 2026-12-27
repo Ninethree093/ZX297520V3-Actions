@@ -398,6 +398,18 @@ static void zx_bootlog_copyout(unsigned int pos, char *dst, unsigned int n)
 		memcpy(dst + first, zx_bootlog_ring, n - first);
 }
 
+static void zx_bl_wait_tick(void)
+{
+	int i;
+
+	zx_bl_mark(20);		/* about to enter first sleep substitute */
+	for (i = 0; i < 50; i++) {
+		mdelay(1);
+		yield();
+	}
+	zx_bl_mark(21);		/* sleep substitute returned */
+}
+
 static int zx_bootlog_thread(void *arg)
 {
 	char tmp[2048];
@@ -405,6 +417,7 @@ static int zx_bootlog_thread(void *arg)
 	unsigned int pos, n;
 	int w;
 	int iters = 0;
+	int had_data;
 
 	zx_bl_mark(1);		/* thread running */
 	while (!kthread_should_stop()) {
@@ -429,18 +442,21 @@ static int zx_bootlog_thread(void *arg)
 		n = zx_bootlog_head - pos;
 		if (n > sizeof(tmp))
 			n = sizeof(tmp);
+		had_data = 0;
 		if (n) {
 			zx_bootlog_copyout(pos, tmp, n);
-			zx_bl_mark(18);	/* ring buffer had data to send */
+			had_data = 1;
 		}
 		raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
+		if (had_data)
+			zx_bl_mark(18);	/* ring buffer had data to send */
 
 		if (!n) {
-			msleep(50);
+			zx_bl_wait_tick();
 			continue;
 		}
 		if (zx_gs_console_room() <= 0) {
-			msleep(50);
+			zx_bl_wait_tick();
 			continue;
 		}
 		zx_bl_mark(3);		/* USB ACM ready, room > 0 */
@@ -452,7 +468,7 @@ static int zx_bootlog_thread(void *arg)
 				zx_bootlog_sent = pos + (unsigned int)w;
 			raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
 		} else {
-			msleep(50);
+			zx_bl_wait_tick();
 		}
 	}
 	return 0;
