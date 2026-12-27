@@ -290,4 +290,52 @@ if "zx_bt_pulse" not in s:
     print("patched pcu.c: pcu_init/pcu_int_set_type sub-step pulses")
 else:
     print("WARN: pcu.c already has zx_bt_pulse")
+# ---- 6) spinlock.c: pulses inside _hw_spin_lock / reg_spin_lock -----------
+p = os.path.join(src, "arch/arm/mach-zx297520v3/spinlock.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_pulse" not in s:
+    old = ('#include <linux/delay.h>\n'
+           '#define\tUSE_HW_SPINLOCK\t\t\t\t1\n')
+    new = ('#include <linux/delay.h>\n'
+           'extern void zx_bt_pulse(void);\n'
+           '#define\tUSE_HW_SPINLOCK\t\t\t\t1\n')
+    assert old in s, "spinlock.c: include anchor missing"
+    s = s.replace(old, new, 1)
+    old = ('   while(ioread32(hwlock_regs[hwid])&0x1);\n'
+           '   tmp = ioread32(hwlock_regs[hwid]);\n')
+    new = ('   { static int zx_sl1; if (!zx_sl1) { zx_sl1 = 1; zx_bt_pulse(); } }\t/* SL1 entered */\n'
+           '   while(ioread32(hwlock_regs[hwid])&0x1) {\n'
+           '       static int zx_sl2; if (!zx_sl2) { zx_sl2 = 1; zx_bt_pulse(); }\t/* SL2 lock busy */\n'
+           '   }\n'
+           '   { static int zx_sl3; if (!zx_sl3) { zx_sl3 = 1; zx_bt_pulse(); } }\t/* SL3 loop left */\n'
+           '   tmp = ioread32(hwlock_regs[hwid]);\n')
+    assert old in s, "spinlock.c: _hw_spin_lock loop anchor missing"
+    s = s.replace(old, new, 1)
+    old = ('   iowrite32(tmp, hwlock_regs[hwid]);\n'
+           '\n'
+           '}\n')
+    new = ('   iowrite32(tmp, hwlock_regs[hwid]);\n'
+           '   { static int zx_sl4; if (!zx_sl4) { zx_sl4 = 1; zx_bt_pulse(); } }\t/* SL4 owner written */\n'
+           '\n'
+           '}\n')
+    assert old in s, "spinlock.c: _hw_spin_lock tail anchor missing"
+    s = s.replace(old, new, 1)
+    old = ('void reg_spin_lock(void)\n'
+           '{\n'
+           '   _hw_spin_lock(REGLOCK_HWLOCK);\n'
+           '    softlock_desc[REG_SFLOCK]->owner = SELF_CORE_ID;\n'
+           '}\n')
+    new = ('void reg_spin_lock(void)\n'
+           '{\n'
+           '   _hw_spin_lock(REGLOCK_HWLOCK);\n'
+           '   { static int zx_sl5; if (!zx_sl5) { zx_sl5 = 1; zx_bt_pulse(); } }\t/* SL5 lock held */\n'
+           '    softlock_desc[REG_SFLOCK]->owner = SELF_CORE_ID;\n'
+           '   { static int zx_sl6; if (!zx_sl6) { zx_sl6 = 1; zx_bt_pulse(); } }\t/* SL6 owner stored */\n'
+           '}\n')
+    assert old in s, "spinlock.c: reg_spin_lock anchor missing"
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched spinlock.c: SL1..SL6 pulses in _hw_spin_lock/reg_spin_lock")
+else:
+    print("WARN: spinlock.c already has zx_bt_pulse")
 PYEOF
