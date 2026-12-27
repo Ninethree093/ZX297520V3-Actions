@@ -372,4 +372,68 @@ if "zx_bt_pulse" not in s:
     print("patched spinlock.c: SL1..SL6 pulses in _hw_spin_lock/reg_spin_lock")
 else:
     print("WARN: spinlock.c already has zx_bt_pulse")
+# ---- 7) zx29_timer.c: pulses inside zx29_timer_init / resources_init ------
+import re as _re
+p = os.path.join(src, "drivers/clocksource/zx29_timer.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_pulse" not in s:
+    anchor = "static void __init zx29_timer_resources_init(void)\n{\n"
+    assert anchor in s, "zx29_timer.c: resources_init anchor missing"
+    s = s.replace(anchor, "extern void zx_bt_pulse(void);\n\n" + anchor, 1)
+    for ck, tag in (("cs_pclk","R1"), ("ce_pclk","R2"), ("cd_pclk","R3")):
+        pat = r"(\tclk_prepare_enable\(%s\);[^\n]*\n)" % ck
+        s2, n = _re.subn(pat, r"\1\tzx_bt_pulse();\t/* " + tag + " enabled */\n", s, count=1)
+        assert n == 1, "zx29_timer.c: clk_prepare_enable anchor missing: " + ck
+        s = s2
+    old = "void __init zx29_timer_init(void)\n{\n\t\n"
+    new = ("void __init zx29_timer_init(void)\n{\n"
+           "\tzx_bt_pulse();\t/* T0 entered zx29_timer_init */\n\t\n")
+    assert old in s, "zx29_timer.c: init header anchor missing"
+    s = s.replace(old, new, 1)
+    for call, tag in (("zx29_timer_resources_init", "T1 resources done"),
+                      ("zx29_clockevent_init", "T2 clockevent done"),
+                      ("zx29_clocksource_init", "T3 clocksource done"),
+                      ("zx29_clockdelay_init", "T4 clockdelay done"),
+                      ("zx29_pm_timer_init", "T5 pm timer done")):
+        pat = r"(\t" + call + r"\(\);\n)"
+        s2, n = _re.subn(pat, r"\1\tzx_bt_pulse();\t/* " + tag + " */\n", s, count=1)
+        assert n == 1, "zx29_timer.c: call anchor missing: " + call
+        s = s2
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched zx29_timer.c: T0..T5 + R1..R3 pulses")
+else:
+    print("WARN: zx29_timer.c already has zx_bt_pulse")
+
+# ---- 8) clk-zx297520v3.c: pulses inside zx297520v3_clk_enable ------------
+p = os.path.join(src, "drivers/clk/zte/clk-zx297520v3.c")
+s = open(p, encoding="latin-1").read()
+if "zx_bt_pulse" not in s:
+    hdr = "static int zx297520v3_clk_enable(struct clk_hw *hw)\n{\n"
+    assert hdr in s, "clk.c: clk_enable header anchor missing"
+    s = s.replace(hdr, "extern void zx_bt_pulse(void);\n\n" + hdr, 1)
+    old = ("    regaddr = zx29clk->clk_en_reg.reg_addr;\n"
+           "\n"
+           "\thw_spin_lock(CLK_HWLOCK);\n"
+           "\tdata=ioread32(regaddr);\n"
+           "\tdata |= 1<<zx29clk->clk_en_reg.reg_bit_offset;\n"
+           "\tiowrite32(data,regaddr);\n"
+           "\thw_spin_unlock(CLK_HWLOCK);\n")
+    new = ("    regaddr = zx29clk->clk_en_reg.reg_addr;\n"
+           "\t{ static int zx_ce0; if (!zx_ce0) { zx_ce0 = 1; zx_bt_pulse(); } }\t/* CE0 clk_enable before lock */\n"
+           "\n"
+           "\thw_spin_lock(CLK_HWLOCK);\n"
+           "\t{ static int zx_ce1; if (!zx_ce1) { zx_ce1 = 1; zx_bt_pulse(); } }\t/* CE1 clk_enable lock held */\n"
+           "\tdata=ioread32(regaddr);\n"
+           "\t{ static int zx_ce2; if (!zx_ce2) { zx_ce2 = 1; zx_bt_pulse(); } }\t/* CE2 clk_enable after read */\n"
+           "\tdata |= 1<<zx29clk->clk_en_reg.reg_bit_offset;\n"
+           "\tiowrite32(data,regaddr);\n"
+           "\t{ static int zx_ce3; if (!zx_ce3) { zx_ce3 = 1; zx_bt_pulse(); } }\t/* CE3 clk_enable after write */\n"
+           "\thw_spin_unlock(CLK_HWLOCK);\n"
+           "\t{ static int zx_ce4; if (!zx_ce4) { zx_ce4 = 1; zx_bt_pulse(); } }\t/* CE4 clk_enable after unlock */\n")
+    assert old in s, "clk.c: clk_enable body anchor missing"
+    s = s.replace(old, new, 1)
+    open(p, "w", encoding="latin-1", newline="").write(s)
+    print("patched clk-zx297520v3.c: CE0..CE4 pulses in clk_enable")
+else:
+    print("WARN: clk-zx297520v3.c already has zx_bt_pulse")
 PYEOF
