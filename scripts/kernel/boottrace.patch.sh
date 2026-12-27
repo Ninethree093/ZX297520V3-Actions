@@ -37,6 +37,21 @@ bt_c = r'''/*
 #define ZX_BT_OFF_MS	250	/* SDIS=1 (detach)   - fast trace mode */
 #define ZX_BT_ON_MS	550	/* SDIS=0 (attach)    */
 
+/* keep the pulse timing deterministic: mask IRQs while toggling SDIS so a
+ * stray/storming interrupt cannot leave the device stuck in disconnect. */
+static inline unsigned long zx_bt_irq_save(void)
+{
+	unsigned long f;
+
+	asm volatile("mrs %0, cpsr\n\tcpsid i" : "=r" (f) :: "memory");
+	return f;
+}
+
+static inline void zx_bt_irq_restore(unsigned long f)
+{
+	asm volatile("msr cpsr_c, %0" :: "r" (f) : "memory");
+}
+
 static inline unsigned long long zx_bt_cntpct(void)
 {
 	unsigned int lo, hi;
@@ -74,6 +89,7 @@ static void zx_bt_wait_ms(unsigned int ms)
 /* distinctive SL2 marker: long detach (2500 ms) vs normal 700 ms */
 void zx_bt_pulse_long(void)
 {
+	unsigned long f = zx_bt_irq_save();
 	u32 v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 
 	__raw_writel(v | ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
@@ -81,10 +97,12 @@ void zx_bt_pulse_long(void)
 	v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 	__raw_writel(v & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
 	zx_bt_wait_ms(1500);
+	zx_bt_irq_restore(f);
 }
 
 void zx_bt_pulse(void)
 {
+	unsigned long f = zx_bt_irq_save();
 	u32 v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 
 	__raw_writel(v | ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
@@ -92,11 +110,13 @@ void zx_bt_pulse(void)
 	v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 	__raw_writel(v & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
 	zx_bt_wait_ms(ZX_BT_ON_MS);
+	zx_bt_irq_restore(f);
 }
 
 /* distinctive one-shot marker (~1.9s detach) for bounded-loop timeouts */
 void zx_bt_pulse_rto(void)
 {
+	unsigned long f = zx_bt_irq_save();
 	u32 v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 
 	__raw_writel(v | ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
@@ -104,6 +124,7 @@ void zx_bt_pulse_rto(void)
 	v = __raw_readl((void __iomem *)ZX_BT_DCTL_ADDR);
 	__raw_writel(v & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
 	zx_bt_wait_ms(ZX_BT_ON_MS);
+	zx_bt_irq_restore(f);
 }
 
 int zx_bt_rto_flag;
@@ -119,6 +140,7 @@ void zx_bt_rto_once(void)
  * bit=0 -> detach 250 ms, bit=1 -> detach 1500 ms, 1050 ms attached gap */
 void zx_bt_dump_byte(unsigned int v)
 {
+	unsigned long f = zx_bt_irq_save();
 	int i;
 
 	for (i = 7; i >= 0; i--) {
@@ -131,6 +153,7 @@ void zx_bt_dump_byte(unsigned int v)
 		__raw_writel(x & ~ZX_BT_SDIS, (void __iomem *)ZX_BT_DCTL_ADDR);
 		zx_bt_wait_ms(1050);
 	}
+	zx_bt_irq_restore(f);
 }
 '''
 p = os.path.join(src, "arch/arm/mach-zx297520v3/zx_boottrace.c")
@@ -243,7 +266,12 @@ if "zx_bt_pulse" not in s:
         ("\tsched_clock_init();\n", "after sched_clock_init"),
         ("\tcalibrate_delay();\n", "after calibrate_delay"),
         ("\trcu_scheduler_starting();\n", "RS1 entered rest_init"),
+        ("\twait_for_completion(&kthreadd_done);\n", "KI0 kthreadd ready"),
+        ("\tdo_pre_smp_initcalls();\n", "KIA after pre_smp_initcalls"),
         ("\tdo_basic_setup();\n", "KI1 after do_basic_setup"),
+        ("\tif (sys_open((const char __user *) \"/dev/console\", O_RDWR, 0) < 0)\n"
+         "\t\tprintk(KERN_WARNING \"Warning: unable to open an initial console.\\n\");\n",
+         "KIB after console open"),
         ("\t\tprepare_namespace();\n", "KI2 after prepare_namespace"),
         ("\tinit_post();\n", "KI3 before init_post"),
     ]
