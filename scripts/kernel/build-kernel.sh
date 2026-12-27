@@ -359,6 +359,15 @@ void zx_bl_on_connect(void)
 	zx_bl_connected = 1;
 	complete(&zx_bl_conn);
 }
+static DECLARE_COMPLETION(zx_bl_host);
+static volatile int zx_bl_host_ready;
+void zx_bl_on_host_ready(void)
+{
+	if (!zx_bl_host_ready) {
+		zx_bl_host_ready = 1;
+		complete(&zx_bl_host);
+	}
+}
 /* deferred marks: safe to call from UDC/IRQ context; drained by the kthread */
 #define ZX_BL_QMAX 32
 static volatile int zx_bl_qh, zx_bl_qt;
@@ -435,6 +444,10 @@ static int zx_bootlog_thread(void *arg)
 
 		if (!zx_bl_connected) {
 			wait_for_completion(&zx_bl_conn);
+			continue;
+		}
+		if (!zx_bl_host_ready) {
+			wait_for_completion(&zx_bl_host);
 			continue;
 		}
 		if (!diag) {
@@ -919,6 +932,25 @@ if "zx_bl_mark_irq(12)" not in s:
         print("WARN: f_acm.c data_id anchor count %d" % s.count(old))
 else:
     print("WARN: f_acm.c already marked")
+
+# 7a2) f_acm.c: signal when the host opened the ACM port
+if "zx_bl_on_host_ready" not in s:
+    a = '\t\tprintk("acm_complete_set_line_coding, datarate:%d, char:%d, parity:%d, databit:%d\\n", value->dwDTERate,  value->bCharFormat, value->bParityType, value->bDataBits);\n'
+    if s.count(a) == 1:
+        s = s.replace(a, a + "\t\t{ extern void zx_bl_on_host_ready(void); zx_bl_on_host_ready(); }\n", 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched f_acm.c: host-ready hook in line coding completion")
+    else:
+        print("WARN: f_acm.c line coding anchor count %d" % s.count(a))
+    a = "\t\tacm->port_handshake_bits = w_value;\n"
+    if s.count(a) == 1:
+        s = s.replace(a, a + "\t\tif (w_value & 1) { extern void zx_bl_on_host_ready(void); zx_bl_on_host_ready(); }\n", 1)
+        open(p, "w", encoding="latin-1").write(s)
+        print("patched f_acm.c: host-ready hook in SET_CONTROL_LINE_STATE")
+    else:
+        print("WARN: f_acm.c handshake anchor count %d" % s.count(a))
+else:
+    print("WARN: f_acm.c host-ready already patched")
 
 # 7b) u_serial.c gserial_connect: 7 entered, 9 no port, 10 in-ep enable fail, 8 port_usb set
 p = os.path.join(src, "drivers/usb/gadget/u_serial.c")
