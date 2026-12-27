@@ -17,7 +17,7 @@
 #   JOBS   parallel make jobs (default nproc)   SKIP_TC=1 skip toolchain install
 #   DEBUG_USB_CONSOLE=1  RAM-boot debug build: merge uz901_8m_debug.fragment
 #                        (g_serial CDC-ACM) + zx_bootlog patches so every
-#                        printk from start_kernel is streamed over USB (0525:a4a7)
+#                        printk from start_kernel is streamed over USB (0525:a4a8)
 #
 set -euo pipefail
 export LC_ALL=C
@@ -388,7 +388,7 @@ print("wrote drivers/usb/gadget/zx_bootlog.c")
 #     The vendor gadget/Makefile links g_android.o unconditionally and
 #     android.c #includes composite.c/u_serial.c/f_acm.c into that single
 #     object, so stock g_serial.o cannot be linked next to it (duplicate
-#     symbols).  Instead register a plain CDC-ACM gadget (0525:a4a7) from
+#     symbols).  Instead register a plain CDC-ACM gadget (0525:a4a8) from
 #     this small file, reusing the symbols android.o already exports, and
 #     disable android.c's own module_init() (single composite per UDC).
 dbg_acm_c = r'''/*
@@ -404,7 +404,7 @@ dbg_acm_c = r'''/*
 #include "gadget_chips.h"
 
 #define ZX_GS_VENDOR_ID		0x0525	/* NetChip */
-#define ZX_GS_CDC_PRODUCT_ID	0xa4a7	/* Linux-USB Serial Gadget as CDC-ACM */
+#define ZX_GS_CDC_PRODUCT_ID	0xa4a8	/* Linux-USB Serial Gadget as CDC-ACM */
 #define ZX_GS_VERSION_NUM	0x2400
 
 #define ZX_STRING_MANUFACTURER_IDX	0

@@ -39,7 +39,7 @@ SOH, STX, EOT, ACK, NAK, CAN = 0x01, 0x02, 0x04, 0x06, 0x15, 0x18
 CRC_EOF = 0x1A
 UBOOT_VID, UBOOT_PID = 0x1337, 0x0042
 # debug kernel: g_serial CDC-ACM gadget (drivers/usb/gadget/serial.c defaults)
-DEBUG_VID, DEBUG_PID = 0x0525, 0xa4a7
+DEBUG_VID, DEBUG_PID = 0x0525, 0xa4a8
 IH_MAGIC = 0x27051956
 
 
@@ -193,9 +193,9 @@ def wait_acm(timeout=90, vid=UBOOT_VID, pid=UBOOT_PID, label="U-Boot USB 串口"
 
 
 def capture_debug_log(path, timeout=90, seconds=30):
-    """Wait for the debug kernel's g_serial CDC-ACM (0525:a4a7) and dump its log."""
+    """Wait for the debug kernel's g_serial CDC-ACM (0525:a4a8) and dump its log."""
     info("")
-    info("---- 等待内核 USB 日志串口 (0525:a4a7 g_serial CDC-ACM) ----")
+    info("---- 等待内核 USB 日志串口 (0525:a4a8 g_serial CDC-ACM) ----")
     port = wait_acm(timeout, DEBUG_VID, DEBUG_PID, label="内核日志串口")
     if not port:
         info("[!] 内核 USB 日志串口未出现（内核可能在 g_serial 初始化之前就停了）")
@@ -281,8 +281,8 @@ def watch_after_boot(base_usb, debug_log=None, timeout=90, debug_seconds=30):
             if new:
                 info("[+] %4ds 新 USB 设备: %s" % (int(time.time() - t0), ", ".join(sorted(new))))
             prev = cur
-        if "0525:a4a7" in cur and debug_log:
-            info("[+] 内核调试串口 0525:a4a7 出现，读取 %d 秒日志..." % debug_seconds)
+        if "0525:a4a8" in cur and debug_log:
+            info("[+] 内核调试串口 0525:a4a8 出现，读取 %d 秒日志..." % debug_seconds)
             port = None
             for _ in range(20):
                 ports = find_acm_port(DEBUG_VID, DEBUG_PID)
@@ -336,7 +336,7 @@ def watch_after_boot(base_usb, debug_log=None, timeout=90, debug_seconds=30):
     if "1337:0042" in prev:
         info("[!] U-Boot 的 1337:0042 始终存在：内核没有复位 USB 控制器（大概率没跑到 USB 驱动初始化）")
     elif saw_uboot_gone:
-        info("[*] 1337:0042 已消失，但没有出现 0525:a4a7：内核动了 USB 但 gadget 未枚举")
+        info("[*] 1337:0042 已消失，但没有出现 0525:a4a8：内核动了 USB 但 gadget 未枚举")
 
 
 # ---------------------------------------------------------------------------
@@ -473,7 +473,7 @@ def main(argv=None):
     ap.add_argument("--wait", type=int, default=1800, help="等待进入下载模式秒数 [默认 1800]")
     ap.add_argument("--acm-timeout", type=int, default=120, help="等待 U-Boot ACM 串口秒数 [默认 120]")
     ap.add_argument("--debug-log", default=None, metavar="FILE",
-                    help="bootm 后等待内核 g_serial 串口 (0525:a4a7) 并把内核日志保存到 FILE（调试内核用）")
+                    help="bootm 后等待内核 g_serial 串口 (0525:a4a8) 并把内核日志保存到 FILE（调试内核用）")
     ap.add_argument("--debug-log-timeout", type=int, default=90, help="等待内核日志串口秒数 [默认 90]")
     ap.add_argument("--debug-log-seconds", type=int, default=30, help="读取内核日志秒数 [默认 30]")
     ap.add_argument("--yes", action="store_true", help="跳过开始前的确认")
