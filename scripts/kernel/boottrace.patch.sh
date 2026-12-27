@@ -337,11 +337,9 @@ if "zx_bt_pulse" not in s:
            '   tmp = ioread32(hwlock_regs[hwid]);\n'
            '   tmp &= 0x00ffffff;\n')
     new = ('   { static int zx_sl1; if (!zx_sl1) { zx_sl1 = 1; zx_bt_pulse(); } }\t/* SL1 entered */\n'
-           '   { static int zx_sl_dump; if (!zx_sl_dump) { zx_sl_dump = 1; zx_bt_dump_byte(ioread32(hwlock_regs[hwid])); } }\t/* dump reg top byte (8 pulses) */\n'
-           '   while(hwid != REGLOCK_HWLOCK && (ioread32(hwlock_regs[hwid])&0x1)) {\n'
-           '       static int zx_sl2; if (!zx_sl2) { zx_sl2 = 1; zx_bt_pulse_long(); }\t/* SL2 lock busy (long pulse) */\n'
-           '   }\n'
-           '   { static int zx_sl3; if (!zx_sl3) { zx_sl3 = 1; zx_bt_pulse(); } }\t/* SL3 loop left */\n'
+           '   { static int zx_sl_dumpn; if (zx_sl_dumpn < 3) { unsigned int v = ioread32(hwlock_regs[hwid]); if (v & 1) { zx_sl_dumpn++; zx_bt_dump_byte(v); } } }\t/* dump top byte while lock busy */\n'
+           '   /* BYPASS: never wait for bit0 to clear (hw lock regs read bit0=1) */\n'
+           '   { static int zx_sl3; if (!zx_sl3) { zx_sl3 = 1; zx_bt_pulse(); } }\t/* SL3 (no wait) */\n'
            '   tmp = ioread32(hwlock_regs[hwid]);\n'
            '   { static int zx_sl3b; if (!zx_sl3b) { zx_sl3b = 1; zx_bt_pulse(); } }\t/* SL3B second read ok */\n'
            '   tmp &= 0x00ffffff;\n')
