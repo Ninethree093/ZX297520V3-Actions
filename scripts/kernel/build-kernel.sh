@@ -568,7 +568,27 @@ else:
 p = os.path.join(src, "drivers/usb/gadget/u_serial.c")
 s = open(p, encoding="latin-1", newline="").read()
 anchor = "static int gs_put_char(struct tty_struct *tty, unsigned char ch)"
-helpers = r'''/* ---- zx_bootlog: let the printk log streamer feed /dev/ttyGS0 ---- */
+helpers = r'''/* ---- zx_bootlog: let the printk log streamer feed the CDC-ACM IN endpoint
+ * directly.  Nobody opens /dev/ttyGS0 inside the kernel, so gs_open() never
+ * runs and neither the write buffer nor the TX requests would exist. ---- */
+static int zx_gs_console_setup(struct gs_port *port)
+{
+	int ret;
+
+	if (port->port_write_buf.buf_buf == NULL) {
+		ret = gs_buf_alloc(&port->port_write_buf, WRITE_BUF_SIZE);
+		if (ret)
+			return ret;
+	}
+	if (list_empty(&port->write_pool)) {
+		ret = gs_alloc_requests(port->port_usb->in, &port->write_pool,
+					gs_write_complete, &port->write_allocated);
+		if (ret)
+			return ret;
+	}
+	return 0;
+}
+
 int zx_gs_console_room(void)
 {
 	struct gs_port *port;
@@ -578,8 +598,11 @@ int zx_gs_console_room(void)
 	if (n_ports < 1 || !ports[0].port)
 		return 0;
 	port = ports[0].port;
+	if (!port->port_usb)
+		return 0;
+	zx_gs_console_setup(port);
 	spin_lock_irqsave(&port->port_lock, flags);
-	if (port->port_usb && port->open_count && port->port_write_buf.buf_buf)
+	if (port->port_usb && port->port_write_buf.buf_buf)
 		room = (int)gs_buf_space_avail(&port->port_write_buf);
 	spin_unlock_irqrestore(&port->port_lock, flags);
 	return room;
@@ -596,7 +619,7 @@ int zx_gs_console_write(const char *buf, int count)
 		return -ENODEV;
 	port = ports[0].port;
 	spin_lock_irqsave(&port->port_lock, flags);
-	if (port->port_usb && port->open_count && port->port_write_buf.buf_buf) {
+	if (port->port_usb && port->port_write_buf.buf_buf) {
 		unsigned int room = gs_buf_space_avail(&port->port_write_buf);
 		if (count > (int)room)
 			count = (int)room;
