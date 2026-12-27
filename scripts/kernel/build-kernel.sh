@@ -423,7 +423,7 @@ static int zx_bootlog_thread(void *arg)
 	unsigned int pos, n;
 	int w;
 	int iters = 0;
-	int diag = 0;
+	int passes = 0;
 
 	while (!kthread_should_stop()) {
 		while (zx_bl_qh != zx_bl_qt) {
@@ -446,29 +446,31 @@ static int zx_bootlog_thread(void *arg)
 			wait_for_completion(&zx_bl_conn);
 			continue;
 		}
-		if (!zx_bl_host_ready) {
-			wait_for_completion(&zx_bl_host);
-			continue;
-		}
-		if (!diag) {
+		if (!n) {
+			/* end of ring: emit a status marker, then replay from tail.
+			 * Early writes before the host opens the port may be lost,
+			 * so keep replaying until the host has read the whole log. */
 			char hb[256];
 			int hn;
-			diag = 1;
-			zx_gs_console_room();
-			hn = snprintf(hb, sizeof(hb),
-				"\nZXD1 it=%d head=%u tail=%u sent=%u n=%u ws=%u wa=%u da=%u sp=%u oc=%u wpe=%u pu=%u su=%u\n",
-				iters, zx_bootlog_head, zx_bootlog_tail,
-				zx_bootlog_sent, n,
-				zx_gs_console_stat(0), zx_gs_console_stat(1),
-				zx_gs_console_stat(2), zx_gs_console_stat(3),
-				zx_gs_console_stat(4), zx_gs_console_stat(5),
-				zx_gs_console_stat(6), zx_gs_console_stat(7));
-			if (hn > 0)
-				zx_gs_console_write(hb, hn);
-		}
-		if (!n) {
-			int i;
-			for (i = 0; i < 20; i++) { mdelay(1); yield(); }
+
+			passes++;
+			if (zx_gs_console_room() > 0) {
+				hn = snprintf(hb, sizeof(hb),
+					"\nZXD1 p=%d it=%d head=%u tail=%u sent=%u ws=%u wa=%u da=%u sp=%u oc=%u wpe=%u pu=%u su=%u\n",
+					passes, iters, zx_bootlog_head, zx_bootlog_tail,
+					zx_bootlog_sent,
+					zx_gs_console_stat(0), zx_gs_console_stat(1),
+					zx_gs_console_stat(2), zx_gs_console_stat(3),
+					zx_gs_console_stat(4), zx_gs_console_stat(5),
+					zx_gs_console_stat(6), zx_gs_console_stat(7));
+				if (hn > 0)
+					zx_gs_console_write(hb, hn);
+			}
+			zx_bootlog_sent = zx_bootlog_tail;
+			{
+				int i;
+				for (i = 0; i < 20; i++) { mdelay(1); yield(); }
+			}
 			continue;
 		}
 		if (zx_gs_console_room() <= 0) {
@@ -478,25 +480,10 @@ static int zx_bootlog_thread(void *arg)
 		}
 		w = zx_gs_console_write(tmp, (int)n);
 		if (w > 0) {
-			static int zx_w16_first;
 			raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 			if (zx_bootlog_sent < pos + (unsigned int)w)
 				zx_bootlog_sent = pos + (unsigned int)w;
 			raw_spin_unlock_irqrestore(&zx_bootlog_lock, flags);
-			if (!zx_w16_first) {
-				char hb[256];
-				int hn;
-				zx_w16_first = 1;
-				hn = snprintf(hb, sizeof(hb),
-					"ZXD2 w=%d n=%u sent=%u head=%u ws=%u wa=%u da=%u sp=%u oc=%u wpe=%u pu=%u su=%u\n",
-					w, n, zx_bootlog_sent, zx_bootlog_head,
-					zx_gs_console_stat(0), zx_gs_console_stat(1),
-					zx_gs_console_stat(2), zx_gs_console_stat(3),
-					zx_gs_console_stat(4), zx_gs_console_stat(5),
-					zx_gs_console_stat(6), zx_gs_console_stat(7));
-				if (hn > 0)
-					zx_gs_console_write(hb, hn);
-			}
 		} else {
 			int i;
 			for (i = 0; i < 20; i++) { mdelay(1); yield(); }
