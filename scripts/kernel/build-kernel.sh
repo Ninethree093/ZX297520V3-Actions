@@ -280,6 +280,7 @@ bootlog_c = r'''/*
 #include <linux/delay.h>
 #include <linux/sched.h>
 #include <linux/init.h>
+#include <linux/io.h>
 
 #define ZX_BOOTLOG_SIZE (128 * 1024)
 
@@ -291,6 +292,31 @@ static DEFINE_RAW_SPINLOCK(zx_bootlog_lock);
 
 extern int zx_gs_console_room(void);
 extern int zx_gs_console_write(const char *buf, int count);
+
+/* --- temporary beacon pulses on DWC2 DCTL.SDIS (0xf8700804) --- */
+#define ZX_BL_DCTL	0xf8700804UL
+static unsigned char zx_bl_done[8];
+static void zx_bl_pulse(void)
+{
+	unsigned long f;
+	u32 v;
+
+	asm volatile("mrs %0, cpsr\n\tcpsid i" : "=r" (f) :: "memory");
+	v = __raw_readl((void __iomem *)ZX_BL_DCTL);
+	__raw_writel(v | (1u << 1), (void __iomem *)ZX_BL_DCTL);
+	mdelay(250);
+	v = __raw_readl((void __iomem *)ZX_BL_DCTL);
+	__raw_writel(v & ~(1u << 1), (void __iomem *)ZX_BL_DCTL);
+	mdelay(500);
+	asm volatile("msr cpsr_c, %0" :: "r" (f) : "memory");
+}
+static void zx_bl_mark(int id)
+{
+	if (id >= 0 && id < 8 && !zx_bl_done[id]) {
+		zx_bl_done[id] = 1;
+		zx_bl_pulse();
+	}
+}
 
 void zx_bootlog_add(const char *s, unsigned int n)
 {
@@ -335,8 +361,12 @@ static int zx_bootlog_thread(void *arg)
 	unsigned long flags;
 	unsigned int pos, n;
 	int w;
+	int iters = 0;
 
+	zx_bl_mark(1);		/* thread running */
 	while (!kthread_should_stop()) {
+		if (++iters == 3)
+			zx_bl_mark(2);	/* thread scheduling normally */
 		raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 		if (zx_bootlog_sent < zx_bootlog_tail)
 			zx_bootlog_sent = zx_bootlog_tail;
@@ -356,8 +386,10 @@ static int zx_bootlog_thread(void *arg)
 			msleep(50);
 			continue;
 		}
+		zx_bl_mark(3);		/* USB ACM ready, room > 0 */
 		w = zx_gs_console_write(tmp, (int)n);
 		if (w > 0) {
+			zx_bl_mark(4);	/* first bytes queued to UDC */
 			raw_spin_lock_irqsave(&zx_bootlog_lock, flags);
 			if (zx_bootlog_sent < pos + (unsigned int)w)
 				zx_bootlog_sent = pos + (unsigned int)w;
@@ -373,6 +405,7 @@ static int __init zx_bootlog_init(void)
 {
 	struct task_struct *t;
 
+	zx_bl_mark(0);		/* initcall reached */
 	t = kthread_run(zx_bootlog_thread, NULL, "zxbootlog");
 	if (IS_ERR(t))
 		pr_err("zx_bootlog: kthread_run failed\n");
