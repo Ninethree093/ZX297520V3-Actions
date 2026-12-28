@@ -83,14 +83,39 @@ cat > "$SRC/include/dma_cfg.h" <<'HDR'
 #define DMA_RAM_FOR_UART_SIZE 0x10000
 #define DMA_RAM_FOR_USB_ADDR_BASE (DMA_MEM_BASE + 0x80000)
 #define DMA_RAM_FOR_USB_SIZE 0x80000
+/* compatibility aliases used by arch/arm/lib/bootm.c + include/watchdog.h */
+#define IRAM1_BASE_ADDR 0x82002400UL
+#define IRAM_BASE_ADDR_OS_STATISTIC 0x82005000UL
+#define IRAM_BASE_LEN_OS_STATISTIC 0x800UL
 #endif
 HDR
 cat > "$SRC/include/pub_flags.h" <<'HDR'
 #ifndef __PUB_FLAGS_H__
 #define __PUB_FLAGS_H__
-/* vendor out-of-tree header was missing from the public repo; the flags
- * used by load.c (FOTA_*) are defined in <boot_mode.h> */
+/* vendor out-of-tree header was missing from the public repo: minimal
+ * reconstruction of the FOTA/flags structs used by load.c / cmd_compat_write.c.
+ * (The flags partition does not exist on UZ901; only need to compile+link.) */
 #include <boot_mode.h>
+#ifndef IMG_NAME_LEN
+#define IMG_NAME_LEN 16
+#endif
+#ifndef IMG_NUM_MAX
+#define IMG_NUM_MAX 15
+#endif
+typedef struct {
+    unsigned char name[IMG_NAME_LEN];
+    unsigned int size_a;
+    unsigned int size_b;
+} T_IMG_SIZE;
+typedef struct {
+    unsigned int magic_start;
+    unsigned int ota_system;
+    unsigned int sync_system;
+    T_IMG_SIZE img_size[IMG_NUM_MAX];
+    unsigned int crc32;
+    unsigned int crc32_1;
+    unsigned int magic_end;
+} T_FLAGS_INFO;
 #endif
 HDR
 
@@ -127,6 +152,18 @@ if "HS25LQ64A" not in s:
     print("patched spi-nor.c: +5 8MB NOR ids")
 else:
     print("spi-nor.c already has ids")
+
+# 2b) include/config_defaults.h: drop the leftover default "VEHICLE_DC" board
+#     define so the UFI_MINI variant actually compiles (the vehicle branch
+#     references CAP-only macros/headers that are absent from this tree).
+p = os.path.join(src, "include/config_defaults.h")
+s = open(p, encoding="latin-1").read()
+if "\n#define CONFIG_ZX297520V3E_VEHICLE_DC\n" in s:
+    s = s.replace("\n#define CONFIG_ZX297520V3E_VEHICLE_DC\n", "\n/* removed: CONFIG_ZX297520V3E_VEHICLE_DC (UFI_MINI build) */\n", 1)
+    open(p, "w", encoding="latin-1").write(s)
+    print("patched config_defaults.h: removed default CONFIG_ZX297520V3E_VEHICLE_DC")
+else:
+    print("config_defaults.h: VEHICLE_DC default not present")
 
 # 3) efuse.c: skip secure_verify for the AP kernel image path (flags all 0).
 #    zsp/m0/rootfs verify calls set their flag before calling and stay intact.
