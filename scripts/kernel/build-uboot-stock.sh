@@ -122,7 +122,10 @@ PYEOF
 # --- configure --------------------------------------------------------------
 cd "$SRC"
 echo "== configuring (zx297520v3_boot_config)"
-make ARCH=arm CROSS_COMPILE=$CROSS zx297520v3_boot_config > "$OUT/defconfig.log" 2>&1
+if ! make ARCH=arm CROSS_COMPILE=$CROSS zx297520v3_boot_config 2>&1 | tee "$OUT/defconfig.log"; then
+  echo "ERROR: zx297520v3_boot_config failed" >&2
+  exit 1
+fi
 python3 - <<'PYEOF'
 p = "include/config.h"
 s = open(p, encoding="latin-1").read()
