@@ -66,6 +66,33 @@ if [ ! -f "$SRC/Makefile" ]; then
 fi
 echo "== source ready: $SRC ($(find "$SRC" -type f | wc -l) files)"
 chmod +x "$SRC/mkconfig" "$SRC/mksdk" 2>/dev/null || true
+find "$SRC" -type f \( -name '*.sh' -o -name 'make-asm-offsets' -o -name 'setlocalversion' \) -exec chmod +x {} + 2>/dev/null || true
+# headers that the vendor built from an out-of-tree "pub" directory (not in
+# the public repo): dma_cfg.h is only included by configs/peripheral; pub_flags.h
+# is included by load.c (the FOTA enums come from <boot_mode.h>).
+cat > "$SRC/include/dma_cfg.h" <<'HDR'
+#ifndef _DMA_CFG_H
+#define _DMA_CFG_H
+#define CPU_SHIFT 0
+#define DMA_MEM_BASE 0
+#define DMA_MEM_SIZE 0x00100000
+#define DMA_RAM_SIZE (DMA_MEM_SIZE)
+#define DMA_RAM_FOR_EDCP_ADDR_BASE (DMA_MEM_BASE)
+#define DMA_RAM_FOR_EDCP_SIZE 0x10000
+#define DMA_RAM_FOR_UART_ADDR_BASE (DMA_RAM_FOR_EDCP_ADDR_BASE + DMA_RAM_FOR_EDCP_SIZE)
+#define DMA_RAM_FOR_UART_SIZE 0x10000
+#define DMA_RAM_FOR_USB_ADDR_BASE (DMA_MEM_BASE + 0x80000)
+#define DMA_RAM_FOR_USB_SIZE 0x80000
+#endif
+HDR
+cat > "$SRC/include/pub_flags.h" <<'HDR'
+#ifndef __PUB_FLAGS_H__
+#define __PUB_FLAGS_H__
+/* vendor out-of-tree header was missing from the public repo; the flags
+ * used by load.c (FOTA_*) are defined in <boot_mode.h> */
+#include <boot_mode.h>
+#endif
+HDR
 
 # --- patches ----------------------------------------------------------------
 python3 - "$SRC" <<'PYEOF'
