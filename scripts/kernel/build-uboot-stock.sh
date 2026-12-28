@@ -93,6 +93,13 @@ cat > "$SRC/include/dma_cfg.h" <<'HDR'
  * 0x55555555 to 0x82002bc8).  Referenced by drivers/misc/boot_mode.c. */
 #define CFG_BOOT_MODE_SAVE_ADDR_FOR_UBOOT   0x82002bc4UL
 #define CFG_BOOT_MODE_START_MODE_FOR_UBOOT  0x82002bc8UL
+/* IRAM layout shared with the stock kernel (arch/arm/mach-zx297520v3/include/
+ * mach/iomap.h: ZX29_IRAM0_PHYS 0x82000000).  CFG_SECURE_PUK_ADDR is where
+ * U-Boot leaves the 256-byte RSA-1024 pubkey for the kernel (kernel reads it
+ * as SECURE_PUK_BASE = IRAM0 + 0x2ccc); M0_IMAGE_READY_FLAG_ADDR is the
+ * handoff word polled by the M0 loader (IRAM0 + 0x2df4). */
+#define CFG_SECURE_PUK_ADDR                 0x82002CCCUL
+#define M0_IMAGE_READY_FLAG_ADDR            0x82002DF4UL
 #endif
 HDR
 cat > "$SRC/include/pub_flags.h" <<'HDR'
