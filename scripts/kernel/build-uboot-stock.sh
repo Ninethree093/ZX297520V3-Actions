@@ -252,7 +252,10 @@ if ! make ARCH=arm CROSS_COMPILE=$CROSS -j"$JOBS" u-boot.bin >> "$OUT/build.log"
   tail -60 "$OUT/build.log" >&2
   exit 1
 fi
-ls -l u-boot.bin compressed_bin/compressed.bin compressed_bin/compressed.gz System.map
+ls -l u-boot.bin compressed_bin/compressed.bin compressed_bin/compressed.gz
+# System.map is not a dependency of u-boot.bin; build it separately (optional)
+make ARCH=arm CROSS_COMPILE=$CROSS System.map >> "$OUT/build.log" 2>&1 || true
+ls -l System.map 2>/dev/null || echo "System.map not generated (non-fatal)"
 
 # --- package flash image ----------------------------------------------------
 cp -f u-boot.bin "$OUT/u-boot.bin"
