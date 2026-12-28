@@ -116,13 +116,18 @@
   - zloader 的校验入口（反汇编基址 0x100000，文件偏移 0x10e8）：① 硬件 MD5 算镜像头前 0x100B，与 efuse `puk_hash` 比较（失败 `Puk hash verify fail!`）；② 用头里的 `(e,N)` 做 RSA 解出签名，比较其末 16B 与 `MD5(uImage 头 64B + payload)`（载荷从 RAM `load-0x40` 处、长度 `size+0x40`；失败 `SignImage Verify Fail!`）；③ 全过才跳到 uImage `ep`。本机 `secure_flag=0xf86309ff`（低字节 0xFF）+ puk_hash 非零 → 校验开启。`EFUSE_BYPASS` 位（`0x140140` bit0，实测读 0、写不进）在 zloader 里只切换哈希来源（efuse 还是内置副本，值相同），**不会跳过 RSA 校验**。
   - 因此只把 `uboot` 分区换成自编（384B 全 0 头）必然被 zloader 拒绝（表现预计是白灯无输出；`uboot-mirr` 回退同样会验签）。zloader 自身也是同样格式签名（头 0x10..0x10f 为 E/N、0x110..0x18f 为签名），且 BootROM 在 fused 设备上对 flash 里的 stage1 也做 MD5+RSA 验签（见 rva3/CVE-2026-40003 分析：`verify_and_jump(Header*)`，验不过会回退 USB 下载模式）→ 直接改 zloader 也大概率被 BootROM 拒绝，需要实机验证并准备回滚。
 - **从 stock 内核直接擦写受保护分区（实测可行，免短接）**：stock 内核 `/dev/mtd0..5` 全在、`MEMGETINFO flags=0xc00`、erasesize 0x8000；但 `spi-nor.c` 的 `read_only_partiton_check()`（`partition_guard.c`：`zloader`/`uboot`）会让 `MEMERASE` 返回 EROFS。mtdchar 有自定义 ioctl `WRITEENABLE=_IOR('M',24,int)`（`0x80044d18`）→ 置全局 `g_zload_read_only_flag=1` 后该检查直接 return 0；用静态 ARM 小工具 `mtdtool`（先 ioctl WRITEENABLE，再 MEMERASE + write）已实测把原 `uboot` 分区原样重写并回读 md5 一致（`b94738c7…`，未重启）。`/dev/mem` 亦可 mmap 读写寄存器（读 efuse 0x121b040=0xf86309ff 正常）。
-- **下一步（未实机执行，需确认）**：先只把 patch 过验签入口的 zloader（`0x10e8: f0 b5 b8 b0 → 00 20 70 47` = `movs r0,#0; bx lr`）写入 mtd0、重启看能否正常回 stock 系统（验证 BootROM 是否接受改过的 zloader；若 BootROM 拒绝应自动落 USB DL，可用 `zx_rescue.py` 恢复整片 `device_full_now.bin`）；若通过，再写自编 `uboot_flash.bin` 到 mtd2，最后把 dbg30 内核写入 imagefs 验证 flash 冷启动。
+- **实机验证结果（2026-12-28 14:00，BootROM 确实拒绝改过的 zloader）**：
+  - 用 `mtdtool` 把 patch 过验签入口的 zloader（`0x10e8: f0 b5 b8 b0 → 00 20 70 47` = `movs r0,#0; bx lr`）写入 `/dev/mtd0` 并回读一致（`md5=a41b16a0…`），软件 `reboot` 后**断电重上电 → 出现 `19d2:0256` DL1/DL2 端口（未短接）**：BootROM 验签失败自动回退 USB 下载模式，改 zloader 的路走不通。
+  - **回退下载模式的 `0x5A` 握手窗口只在重新上电后短暂存在**：上电 2 分钟后再发 `0x5A` 没有任何回应（`try_sync_with_host` 收不到同步字节会打印 TIMEOUT 并退出 `usbdl_init`）。必须**端口一出现就立刻连续发 `0x5A`**：`ramboot/fast_ramboot.py`（每 20ms 轮询 DL1、端口打开后连续 `0x5A`→`0xA5`，成功后在同一串口句柄上直接跑完 Joselito/exploit→stage1→stage2）在拔插后 14s 枚举完成、握手 0.0s 成功并自动载入 `uboot_failsafe`（Web Failsafe 上线）。以后凡是 reload/改 flash 导致 BootROM 回退下载模式的情况，都应先起这个快速握手脚本再给设备上电。
+  - 随后用 `zx_rescue.py flash device_full_now.bin --part full --no-ramboot --yes` 整片恢复（上传 MD5 `1abca8a2…` 一致，erase 27.9s / write 20.7s）；该备份中 zloader 为原厂未改版本（`md5=717e77624d32ac843d9c032f1722089e`）、uboot 为原厂。
+  - **结论**：`zloader` 与 `uboot` 两级都有签名链（BootROM 验 zloader，zloader 验 U-Boot），`EFUSE_BYPASS` 亦不能关掉 RSA 校验，efuse 已烧写且不可逆。**「换自编 U-Boot + 原厂 zloader」直接刷 flash 的路线不可行**；要 flash 启动自编内核需另想不带签名校验的路径（如利用 openloader 常驻/改启动链，或接受 RAM 引导）。
 
 ## 4. 复现与工具清单
 
 | 工具/文件 | 用途 |
 |---|---|
 | `scripts/kernel/build-kernel.sh` + `uz901_8m.fragment` / `uz901_8m_debug.fragment` | 构建普通/调试内核（Actions `build.yml`，`debug_console` 输入） |
+| `scripts/zx_fast_ramboot.py` | 快速 BootROM 握手 + RAM 引导：端口一出现就每 20ms 连发 `0x5A`（应对 BootROM 回退下载模式时短暂的 sync 窗口），成功后在同一串口句柄跑完 exploit→stage1→stage2，自动等 `192.168.72.1` |
 | `scripts/kernel/ramboot_test.py --uboot u-boot_state.bin --kernel uImage_20448000.bin [--debug-log FILE] [--debug-log-seconds N]` | RAM 引导 + YMODEM 加载 + bootm；调试内核会自动等 `0525:a4a8` 抓日志 |
 | `scripts/kernel/build-uboot.sh` + `.github/workflows/uboot-ramboot.yml` | 构建 mainline U-Boot（`1337:0042` ACM 控制台，`loady 0x21000000`） |
 | `u-boot_state.bin` / `uImage_20448000.bin` | 本地实验产物：U-Boot 镜像、自编内核的 uImage（64B 头 + 原始 Image，`load=ep=0x20448000`；用 `scripts/kernel/mkprobe_uimage.py <Image> <out> 0x20448000 <name>` 打包） |
