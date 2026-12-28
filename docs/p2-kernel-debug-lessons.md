@@ -119,7 +119,7 @@
 - **实机验证结果（2026-12-28 14:00，BootROM 确实拒绝改过的 zloader）**：
   - 用 `mtdtool` 把 patch 过验签入口的 zloader（`0x10e8: f0 b5 b8 b0 → 00 20 70 47` = `movs r0,#0; bx lr`）写入 `/dev/mtd0` 并回读一致（`md5=a41b16a0…`），软件 `reboot` 后**断电重上电 → 出现 `19d2:0256` DL1/DL2 端口（未短接）**：BootROM 验签失败自动回退 USB 下载模式，改 zloader 的路走不通。
   - **回退下载模式的 `0x5A` 握手窗口只在重新上电后短暂存在**：上电 2 分钟后再发 `0x5A` 没有任何回应（`try_sync_with_host` 收不到同步字节会打印 TIMEOUT 并退出 `usbdl_init`）。必须**端口一出现就立刻连续发 `0x5A`**：`ramboot/fast_ramboot.py`（每 20ms 轮询 DL1、端口打开后连续 `0x5A`→`0xA5`，成功后在同一串口句柄上直接跑完 Joselito/exploit→stage1→stage2）在拔插后 14s 枚举完成、握手 0.0s 成功并自动载入 `uboot_failsafe`（Web Failsafe 上线）。以后凡是 reload/改 flash 导致 BootROM 回退下载模式的情况，都应先起这个快速握手脚本再给设备上电。
-  - 随后用 `zx_rescue.py flash device_full_now.bin --part full --no-ramboot --yes` 整片恢复（上传 MD5 `1abca8a2…` 一致，erase 27.9s / write 20.7s）；该备份中 zloader 为原厂未改版本（`md5=717e77624d32ac843d9c032f1722089e`）、uboot 为原厂。
+  - 随后用 `zx_rescue.py flash device_full_now.bin --part full --no-ramboot --yes` 整片恢复（上传 MD5 `1abca8a2…` 一致，erase 27.9s / write 20.7s）；该备份中 zloader 为原厂未改版本（`md5=717e77624d32ac843d9c032f1722089e`）、uboot 为原厂。拔插冷启动后 stock 系统正常（`3.4.110-rt140`，SSH/HTTP 在线）；SSH 读回 mtd0..4 MD5 与备份逐字节一致：`mtd0=717e7762…`（原厂 zloader）、`mtd1=3d482bc0…`、`mtd2=b94738c7…`（原厂 uboot）、`mtd3=5a8509e4…`（原厂 imagefs）、`mtd4=513f7eb0…`（rootfs）；仅 mtd5 userdata 因正常启动写入而不同。
   - **结论**：`zloader` 与 `uboot` 两级都有签名链（BootROM 验 zloader，zloader 验 U-Boot），`EFUSE_BYPASS` 亦不能关掉 RSA 校验，efuse 已烧写且不可逆。**「换自编 U-Boot + 原厂 zloader」直接刷 flash 的路线不可行**；要 flash 启动自编内核需另想不带签名校验的路径（如利用 openloader 常驻/改启动链，或接受 RAM 引导）。
 
 ## 4. 复现与工具清单
