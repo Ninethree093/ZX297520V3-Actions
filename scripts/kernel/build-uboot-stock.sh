@@ -160,8 +160,14 @@ p = os.path.join(src, "Makefile")
 s = open(p, encoding="latin-1").read()
 s2 = re.sub(r"^GZIP\s*=.*$", "GZIP                       = gzip -c", s, count=1, flags=re.M)
 assert s2 != s, "GZIP line not found"
+# The Ubuntu gcc/binutils driver emits a .note.gnu.build-id section by default;
+# compressed.ld does not place it, so ld puts it *before* .text and the stub
+# would start with a 64-byte ELF note instead of the ARM entry instructions.
+if "--build-id=none" not in s2:
+    s2, n = re.subn(r"^(COMPRESSED_LDFLAG\s*=.*)$", r"\1 -Wl,--build-id=none", s2, count=1, flags=re.M)
+    assert n == 1, "COMPRESSED_LDFLAG line not found"
 open(p, "w", encoding="latin-1").write(s2)
-print("patched Makefile: GZIP = gzip -c")
+print("patched Makefile: GZIP = gzip -c, COMPRESSED_LDFLAG += --build-id=none")
 
 # 2) spi-nor.c: add the 8MB 32K-sector NOR ids that the UZ901 flashes use
 #    (same list the stock kernel / stock U-Boot supports)
@@ -256,6 +262,9 @@ ls -l u-boot.bin compressed_bin/compressed.bin compressed_bin/compressed.gz
 # System.map is not a dependency of u-boot.bin; build it separately (optional)
 make ARCH=arm CROSS_COMPILE=$CROSS System.map >> "$OUT/build.log" 2>&1 || true
 ls -l System.map 2>/dev/null || echo "System.map not generated (non-fatal)"
+
+# --- sanity: compressed stub must start with the ARM nop sled, not ELF notes ---
+python3 -c 'import sys; d=open("compressed_bin/compressed.bin","rb").read(); assert d[:4]==bytes.fromhex("0000a0e1"), "compressed.bin bad head: "+d[:16].hex(); print("compressed.bin starts with ARM stub ok, len", len(d))'
 
 # --- package flash image ----------------------------------------------------
 cp -f u-boot.bin "$OUT/u-boot.bin"
