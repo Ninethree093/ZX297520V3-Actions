@@ -85,8 +85,14 @@ cat > "$SRC/include/dma_cfg.h" <<'HDR'
 #define DMA_RAM_FOR_USB_SIZE 0x80000
 /* compatibility aliases used by arch/arm/lib/bootm.c + include/watchdog.h */
 #define IRAM1_BASE_ADDR 0x82002400UL
-#define IRAM_BASE_ADDR_OS_STATISTIC 0x82005000UL
+#define IRAM_BASE_ADDR_OS_STATISTIC 0x82004C00UL
 #define IRAM_BASE_LEN_OS_STATISTIC 0x800UL
+/* boot-mode handoff words written by the stock zloader right before it jumps
+ * to U-Boot (found by disassembling zloader.bin: main at 0x100342 stores
+ * CFG_ZLOAD_MODE 0x12345678 to 0x82002bc4, 0x10155a stores CFG_START_MODE_NOR
+ * 0x55555555 to 0x82002bc8).  Referenced by drivers/misc/boot_mode.c. */
+#define CFG_BOOT_MODE_SAVE_ADDR_FOR_UBOOT   0x82002bc4UL
+#define CFG_BOOT_MODE_START_MODE_FOR_UBOOT  0x82002bc8UL
 #endif
 HDR
 cat > "$SRC/include/pub_flags.h" <<'HDR'
