@@ -65,6 +65,7 @@ if [ ! -f "$SRC/Makefile" ]; then
   mv "$WORK/u-boot-master" "$SRC"
 fi
 echo "== source ready: $SRC ($(find "$SRC" -type f | wc -l) files)"
+chmod +x "$SRC/mkconfig" "$SRC/mksdk" 2>/dev/null || true
 
 # --- patches ----------------------------------------------------------------
 python3 - "$SRC" <<'PYEOF'
