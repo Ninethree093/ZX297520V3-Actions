@@ -140,7 +140,7 @@ python scripts/zx_rescue.py self-test      # 离线自检（CI 也会跑）
   - 调试版（`debug_console=true`，USB 日志通道）：完整走完 initcall、挂上原厂 squashfs rootfs，nvrofs（jffs2 LZMA）、zram、**WiFi AIC8800DC（SDIO）AP + br0 转发**全通；
   - 普通版（`dbg30`）：bootm 后 1s 接管 USB，11s 出现原厂定制 rootfs 的 `19d2:0581`（RNDIS+AT/LOG 复合设备），`http://192.168.100.1/index.html`、`:8080/api/state` 正常，`uname -a` 为自编内核。
 - 关键修复（带条件生效）：hwlock 忙等旁路、timer refresh ACK 上限、`SOURCE_CLK_PERSISTENT=0` 切 26M `ap_timer4` clocksource、printk 不再阻塞 ttyS1 console（TXFF 忙等上限 + console lock=0）、spi-nor 补 5 个 8MB NOR id、`JFFS2_LZMA`、`PARTS_GUARD`、`sem_SysEntry` 初始化、`CONFIG_AIC8800_MIFI_EN=y`。
-- 已知限制：公开源码树缺闭源 `cpko`，4G/AT 走 weak 桩（不可用）；内核写入 imagefs 的 flash 验证与 SSH 二次连接问题待跟进。
+- 已知限制：公开源码树缺闭源 `cpko`，4G/AT 走 weak 桩（不可用）；把自编内核写入 flash（imagefs）后冷启动失败——原厂 U-Boot 的 `secure_verify()` 校验 AP 镜像签名，未签名内核过不了（表现为白灯无 USB），已回滚恢复，当前自编内核只能走 RAM 引导，见 `docs/p2-kernel-debug-lessons.md` 3.6；SSH 二次连接问题待跟进。
 - 详细踩坑与经验见 [`docs/p2-kernel-debug-lessons.md`](docs/p2-kernel-debug-lessons.md)，逐版时间线见 [`docs/p2-kernel-build.md`](docs/p2-kernel-build.md) 第 8 节。
 
 ---

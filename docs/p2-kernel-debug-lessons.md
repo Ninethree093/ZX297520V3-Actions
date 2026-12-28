@@ -18,7 +18,7 @@
 | WiFi（AIC8800DC/SDIO） | ✅（调试内核） | `mmc0: new SDIO card`、`wlan0: AP started`、`br0: port 1(wlan0) forwarding`、`get_chip_temp degree=33..36` |
 | 普通（非调试）内核 RAM 启动 | ✅ | dbg30：bootm 后 1s 接管 USB，11s 出现 `19d2:0581`（原厂定制 rootfs 的 RNDIS+AT/LOG 复合设备） |
 | 用户态系统稳定 | ✅ | `http://192.168.100.1/index.html` 200、`:8080/api/state` 200（登录后 `sys` 正常），`uname -a` = 自编内核 |
-| 内核写入 flash（`/mnt/imagefs/cpuap_*.lzma`） | ⚠️ 待真机验证 | 已准备 `apply_imagefs.py`（SSH 写入 + 备份 + 删除多余分块），风险与回滚见第 6 节 |
+| 内核写入 flash（`/mnt/imagefs/cpuap_*.lzma`） | ❌ 已实测失败（secure_verify） | 20 块写入并校验通过，冷启动白灯无 USB；原厂 U-Boot 对 AP 镜像做 SHA256(pubkey)+RSA-2048 签名校验，自编内核首 384B 为 0 填充 → 校验失败不 `bootm`。已回滚恢复（见 3.7） |
 | 4G/AT/语音 | ❌ 预期不可用 | 闭源 `cpko` 业务逻辑不在公开源码树，相关符号走 weak 桩（返回 0） |
 | SSH 二次连接 | ⚠️ 待查 | 首次连接成功，之后 port 22 refused；Web/8080/53 正常 |
 
@@ -84,7 +84,18 @@
   - 宿主 `usb_present()` 只靠 PowerShell 查询时偶发返回空集，`ramboot_test.py` 已加 pyserial `list_ports` 兜底。
 - **输出量很大**：一次启动日志 27~77KB，`--debug-log-seconds` 要给够（60s 常见只抓到前 12KB 就因内核 panic 截断；dbg24 起 pad 后 200s 抓 132MB 重放流）。真实还原看 `ZXD1 head` 最大值。
 
-### 3.6 调试构建 ≠ 普通构建（dbg29 的教训）
+### 3.6 把自编内核写进 imagefs：stock U-Boot 的 secure_verify（2026-12-28 实测）
+
+- 用 SSH 在 stock 系统上把 dbg30 的 20 块 `cpuap_00..19.lzma` 写入 `/mnt/imagefs`（先删旧 23 块腾空间，再上传，回读 20/20 一致、imagefs 占用 72%），冷启动（不短接）后表现为：**白灯常亮、电脑完全看不到 USB 设备、无网络**。
+- 根因在 stock U-Boot（`fw/work/uboot_src`）：`drivers/misc/load.c` 的 `fs_load_arm_image_linux()` 解压 `cpuap_*.lzma` 后调用 `secure_verify()`：
+  - 只有当 `guiEfuseStatus == 0`（efuse 的 `secure_flag==0xFF` 且 `puk_hash` 有效，即出厂安全启动开启）才校验；
+  - NOR 分支（`g_nor_flag == 1`）在 `drivers/efuse/efuse.c`：取镜像开头 `sImageNewHeader` 的 380 字节公钥区做 SHA256 与 efuse `puk_hash` 比对（失败 `PubKey Hash Verify -> Failed !`，返回 1），再对该公钥做 RSA-2048 运算比对 `uiHashY` 与实际镜像的 SHA256（失败 `LegacyImg Verify -> Failed !`，返回 3）；
+  - 原厂 `cpuap` 流开头是签过名的 `sImageNewHeader`（384 字节区）；我们打包时该处是全 0 填充（`pack_cpuap.py --hdr cpuap_hdr_384.bin`），必然过不了校验 → `fs_load_arm_image_linux` 返回 1，U-Boot 不执行 `bootm`，无任何 USB/串口输出（只有电源白灯）。
+- **结论**：不改原厂 U-Boot / 不写入 efuse 的前提下，自编未签名内核**不能**通过 stock U-Boot 的 flash 启动路径；RAM 引导（mainline U-Boot + `bootm`）不受此限制。若要 flash 启动自编内核，需要替换 `uboot` 分区（去掉 `secure_verify` 或换成自己的 U-Boot），风险与工作量都更高（先确认 `uboot` 分区可由 failsafe 写入并可用整片备份恢复）。
+- **回滚流程（已实测）**：短接 BOOT+1.8V → DL1 → `zx_rescue.py ramboot` 载入 Web Failsafe（`192.168.72.1`）→ `zx_rescue.py flash imagefs_backup_orig.bin --part imagefs --no-ramboot --yes`（从整片 `backup_8M.bin` 切出的 `[0x68000, 0x488000)` 4,325,376B）→ 拔插 USB 冷启动；恢复后 stock 系统正常，`/mnt/imagefs/cpuap_00..22` 23 块与原备份 MD5 全部一致。
+- **写 imagefs 的实操坑**：原 imagefs jffs2 约 98% 满，若「先覆盖写新块再删旧块」会 ENOSPC；必须**先删旧 `cpuap_*` 再上传新块**（`apply_imagefs.py apply` 已按此顺序实现）。failsafe 写完后回读校验可能因设备已重启导致连接重置而跳过，重启后需再 SSH `md5sum` 核对。另外设备软复位后不会重新枚举 USB，需要拔插一次冷启动。
+
+### 3.7 调试构建 ≠ 普通构建（dbg29 的教训）
 
 - 前三轮把「RAM 引导必需补丁」放进了 `DEBUG_USB_CONSOLE=1` 条件块，结果 `debug_console=false` 的普通内核（dbg29）启动后 USB 拓扑 60+240 秒完全不变——内核压根没跑起来：① 少了 hwlock bypass / timer ACK 限时 / clocksource 切换 / spi-nor 8MB id；② printk 仍会走 ttyS1 console 的无界 TXFF 忙等。
 - 修法（dbg30）：`build-kernel.sh` 把 `# 6)`（hwlock/timer/clocksource）与 `# 7g)`（spi-nor 8MB id）移出 DEBUG 块无条件生效；新增 `# 2c)` 块给普通内核做 printk-console 解耦（见 3.2）。dbg30 普通内核真机启动成功：`19d2:0581` RNDIS 复合设备、Web 后台 200、8080 API 200。

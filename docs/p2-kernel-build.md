@@ -3,7 +3,7 @@
 > 状态：**已编译打包 + 已在真机 RAM 引导启动成功**（2026-12-28）。
 > 从公开源码树 `zx297520v3-mainline/linux-3.4` 编出 UZ901（ZX297520V3 / 8M NOR）内核，产物大小远低于 imagefs 预算；
 > RAM 引导（不写 flash）已验证：调试版跑到原厂 rootfs + 用户态 + WiFi，普通版启动到原厂定制 rootfs 的 Web/RNDIS（第 8 节）。
-> 尚未验证写入 flash（imagefs）后的冷启动与回滚；经验/踩坑另见 `docs/p2-kernel-debug-lessons.md`。
+> 写入 flash（imagefs）的冷启动已实测**失败**：原厂 U-Boot 的 `secure_verify()`（SHA256 公钥哈希 + RSA-2048 签名）拒绝未签名内核，表现为白灯无 USB；已用 failsafe 刷回原始 imagefs 恢复。故自编内核仍只能走 RAM 引导（除非改 uboot 分区）。经验/踩坑见 `docs/p2-kernel-debug-lessons.md` 3.6 与第 6 节。
 
 ## 1. 构建入口
 
