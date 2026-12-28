@@ -101,6 +101,9 @@ cat > "$SRC/include/dma_cfg.h" <<'HDR'
 #define CFG_SECURE_PUK_ADDR                 0x82002CCCUL
 #define M0_IMAGE_READY_FLAG_ADDR            0x82002DF4UL
 #define POWERON_TYPE_ADDR                   0x82002CC0UL
+#define MMC_FLAG_ADDR                       0x82002E00UL  /* WDT_IRAM_BASE + 0x34 */
+#define BOOT_FLAG_ADDR                      0x82002DF8UL  /* M0_READY + 4 */
+#define EXCEPT_FLAG_ADDR                    0x82002DFCUL
 #endif
 HDR
 cat > "$SRC/include/pub_flags.h" <<'HDR'
