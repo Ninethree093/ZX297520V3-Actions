@@ -1,6 +1,6 @@
 # ZX297520V3-Actions
 
-面向 **ZTE UZ901 随身 WiFi（ZX297520V3 / Cortex-A7 软浮点 / 8MB SPI NOR / Linux 3.4.110-rt140）** 的定制 rootfs 叠加层、工具链、刷机救砖手册与 GitHub Actions 构建流程。
+面向 **ZTE UZ901 随身 WiFi（ZX297520V3 / Cortex-A53 r0p4、AArch32、软浮点 / 8MB SPI NOR / Linux 3.4.110-rt140）** 的定制 rootfs 叠加层、工具链、刷机救砖手册、自编内核与 GitHub Actions 构建流程。
 
 > 本仓库**不包含任何厂商二进制固件**（busybox、zte_ufi、内核、基带固件等均不在此仓库）。  
 > 仓库内容 = 我们新增/修改的脚本与 C 源码 + 打包脚本 + 刷机文档 + CI 流程。  
@@ -23,6 +23,7 @@
 | **zram swap 真正生效** | 原厂 `/etc/rc` 本来就写了 `mkswap /dev/zram0; swapon /dev/zram0`，但自带 busybox 没编 `swapon` applet → 一直没生效；补一个 21KB 的 `/sbin/swapon` 即可 | `src/swapon.c` |
 | **DNS 去广告** | dnsmasq 10.0 的 `conf-dir` 机制 + AdAway 列表（6538 条，145KB，`addn-hosts`） | `overlay/etc/dnsmasq.conf` + `overlay/etc/uz901/hosts.block` |
 | 启动自愈 | 每次开机恢复用户保存的调频/LED/QoS 设置，确保 dnsmasq 读到自定义规则 | `overlay/usr/sbin/wb-uz901.sh` |
+| **自编内核（P2）** | 3.4.110-rt140 内核已从头编译并在真机 RAM 引导成功：挂原厂 squashfs rootfs、nvrofs、zram、WiFi AP 全通；普通内核启动到原厂用户态（Web/RNDIS） | `scripts/kernel/build-kernel.sh` + `uz901_8m.fragment`，见 `docs/p2-kernel-build.md`、`docs/p2-kernel-debug-lessons.md` |
 | **一键救砖脚本** | 单文件 `scripts/zx_rescue.py`（零第三方依赖）：交互式菜单 / 命令行；自动等待 BootROM 下载模式 → openloader 两段式 RAM 引导 → uboot_failsafe → 上传/擦除/写入/回读校验/重启；进 Failsafe 后可自动或手动开浏览器；支持整片/分区备份与状态查询；按设备报告校验闪存容量与分区 | `scripts/zx_rescue.py` + `tools/desktop/` |
 
 ---
@@ -31,14 +32,17 @@
 
 ```
 .
-├── .github/workflows/build.yml   # CI：交叉编译小工具 + 校验 overlay（可选组装刷机镜像）
+├── .github/workflows/
+│   ├── build.yml                 # CI：交叉编译小工具 + 校验 overlay + 自编内核（debug_console 可选）
+│   └── uboot-ramboot.yml         # 手动构建 U-Boot（RAM 引导测试用）
 ├── docs/
 │   ├── flash-and-rescue.md       # 刷机与救砖方法（BootROM 短接 → openloader → uboot_failsafe → RNDIS 刷写）
 │   ├── zx-rescue-guide.md        # 一键救砖脚本使用文档（适用设备范围 / 桌面双击 / 菜单 / 命令行 / FAQ）
 │   ├── kernel-analysis.md        # Step 0：从 imagefs 还原内核、配置推断（无 MODULES / 无 IKCONFIG / 有 zram+swap）
 │   ├── uz901-toolbox.md          # uz901 命令完整用法
 │   ├── p2-kernel-evaluation.md   # Step 4：自编内核可行性评估（P2）
-│   └── p2-kernel-build.md        # Step 4：P2 自编内核构建记录（2026-12-25 已打通编译+打包）
+│   ├── p2-kernel-build.md        # Step 4：P2 自编内核构建记录（编译打包 + dbg22→dbg30 真机时间线）
+│   └── p2-kernel-debug-lessons.md# Step 4 附：无 UART 调试通道设计、踩坑与验证经验总结
 ├── tools/desktop/                # 桌面双击入口：UZ901救砖.bat + 使用说明.txt + zx_rescue.py 副本
 ├── overlay/                      # 叠加到原厂 rootfs 的文件（路径与 squashfs 内一致）
 │   ├── etc/dnsmasq.conf
@@ -59,7 +63,9 @@
     ├── mk_hosts_block.py         # AdAway hosts → 紧凑 hosts.block
     ├── adaway-hosts.txt          # AdAway 默认列表快照（CC-BY 3.0）
     ├── zx_rescue.py              # 一键救砖/刷机脚本（内嵌 openloader + uboot_failsafe，单文件可分享）
-    └── flash_failsafe.py         # 早期刷写脚本：只通过 RNDIS Web 接口刷写 rootfs
+    ├── flash_failsafe.py         # 早期刷写脚本：只通过 RNDIS Web 接口刷写 rootfs
+    └── kernel/                   # P2 自编内核与 RAM 引导：build-kernel.sh / build-uboot.sh /
+                                  #   ramboot_test.py / mkprobe_uimage.py / extract_ring.py / *.fragment
 ```
 
 ---
@@ -119,12 +125,23 @@ python scripts/zx_rescue.py self-test      # 离线自检（CI 也会跑）
 
 ## 关键事实（实测）
 
-- 设备：ZTE UZ901 V1.6，ZX297520V3（Cortex-A7 r0p4，`swp half thumb fastmult edsp tls`，**无 VFP/NEON**，单核 UP），RAM 22,116KB，SPI NOR 8MB（ZD25LQ64ATIG）。
+- 设备：ZTE UZ901 V1.6，ZX297520V3（**Cortex-A53 r0p4**，MIDR `0x410fd034`，AArch32 only、无 VFP/NEON、单核 UP；旧资料里写的 Cortex-A7 不正确），RAM 32MB（内核打印 `Memory: 27MB total`，原厂系统 `/proc/meminfo` 显示 22,116KB），SPI NOR 8MB（JEDEC `0x5E5017`，`spi-nor-dt` 识别为 `HS25LQ64A`；资料/编程器常写作 ZD25LQ64A）。
 - 分区：`zloader 32K @0x0` / `nvrofs 224K @0x8000` / `uboot 160K @0x40000` / `imagefs 4224K @0x68000` / `rootfs 3168K @0x488000` / `userdata 384K @0x7A0000`。
 - rootfs：squashfs 4.0 + XZ（必须 `-Xbcj armthumb`，flags `0x106e0`），只读；`/etc_rw -> /mnt/userdata/etc_rw`（jffs2 可写，余量很小）；`/tmp` tmpfs。
 - 内核：`3.4.110-rt140 #2 PREEMPT RT`，gcc 4.9.4 (Buildroot 2015.08.1-svn2614)；uImage 头名 `Linux-3.4.110-rt140`，原始 ARM Image 5,788,340 字节（加载地址 `0x20448000`）；**无 CONFIG_MODULES、无 IKCONFIG、无 KALLSYMS**，全部内建（详见 `docs/kernel-analysis.md`）。
 - 内核已内建但原厂没用上的能力：`zram`、`swap` 核心、`sch_htb/sch_cbq/sch_hfsc`、`cls_u32`、`sch_sfq`、cpufreq 6 个 governor、LED 触发器等 → 所以本项目的增强全部是**纯用户态**，零内核风险。
 - 工具链：`zig cc -target arm-linux-musleabi` 可直接产出可用的静态 ARM 软浮点二进制（注意 zig 自带 musl 的 ARM `memccpy` 非标准，nnn 等依赖它的程序需规避）。
+
+---
+
+## 自编内核进展（P2，2026-12-27 ~ 12-28）
+
+- 从公开源码树 `zx297520v3-mainline/linux-3.4` 用 gcc 4.9.2 编译的 3.4.110-rt140 内核（`scripts/kernel/build-kernel.sh`）已在真机通过 mainline U-Boot RAM 引导（`scripts/kernel/ramboot_test.py`，**不写 flash**）启动：
+  - 调试版（`debug_console=true`，USB 日志通道）：完整走完 initcall、挂上原厂 squashfs rootfs，nvrofs（jffs2 LZMA）、zram、**WiFi AIC8800DC（SDIO）AP + br0 转发**全通；
+  - 普通版（`dbg30`）：bootm 后 1s 接管 USB，11s 出现原厂定制 rootfs 的 `19d2:0581`（RNDIS+AT/LOG 复合设备），`http://192.168.100.1/index.html`、`:8080/api/state` 正常，`uname -a` 为自编内核。
+- 关键修复（带条件生效）：hwlock 忙等旁路、timer refresh ACK 上限、`SOURCE_CLK_PERSISTENT=0` 切 26M `ap_timer4` clocksource、printk 不再阻塞 ttyS1 console（TXFF 忙等上限 + console lock=0）、spi-nor 补 5 个 8MB NOR id、`JFFS2_LZMA`、`PARTS_GUARD`、`sem_SysEntry` 初始化、`CONFIG_AIC8800_MIFI_EN=y`。
+- 已知限制：公开源码树缺闭源 `cpko`，4G/AT 走 weak 桩（不可用）；内核写入 imagefs 的 flash 验证与 SSH 二次连接问题待跟进。
+- 详细踩坑与经验见 [`docs/p2-kernel-debug-lessons.md`](docs/p2-kernel-debug-lessons.md)，逐版时间线见 [`docs/p2-kernel-build.md`](docs/p2-kernel-build.md) 第 8 节。
 
 ---
 

@@ -96,7 +96,7 @@ rfkill rpmsg_sim sch_htb spurious tcp_cubic ubi xz_dec zx234290 zx_at zx_cpuidle
 
 | 子系统 | 推断 | 证据 |
 |---|---|---|
-| CPU/架构 | ARMv7-A 单核（UP），PREEMPT_RT | `kernel/up.c`、`kernel/rcutiny.c`、`kernel/rtmutex.c`、`kernel/sched/rt.c`、cmdline `console=ttyS1` |
+| CPU/架构 | ARMv7-A 单核（UP），PREEMPT_RT；实测 MIDR `0x410fd034` = Cortex-A53 r0p4（AArch32，无 VFP/NEON） | `kernel/up.c`、`kernel/rcutiny.c`、`kernel/rtmutex.c`、`kernel/sched/rt.c`、cmdline `console=ttyS1` |
 | 模块 | `CONFIG_MODULES=n` | 2.2 节 |
 | 调试 | `DEBUG_FS=y`（已挂载 `/sys/kernel/debug`）；`KALLSYMS=n`；`IKCONFIG=n` | 设备 `/proc/mounts`；字符串 |
 | 文件系统 | `squashfs`、`jffs2`、`tmpfs`、`ramfs`、`devpts`、`proc`、`sysfs`、`debugfs`、`inotify`；**无** ext4/vfat/fuse/nfs/cifs/iso9660/overlayfs/ubifs/yaffs | `/proc/filesystems`；`fs/jffs2/*`、`fs/notify/inotify/*` 路径字符串；`ext4_int` 仅是符号名片段 |

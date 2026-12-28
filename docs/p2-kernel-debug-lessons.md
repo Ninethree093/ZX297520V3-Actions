@@ -1,0 +1,129 @@
+# Step 4 附：自编内核真机调试经验、成果与踩坑总结（2026-12-27 ~ 12-28）
+
+> 对应时间线：dbg22 → dbg30（`docs/p2-kernel-build.md` 第 8 节是逐版记录，本文按「主题」归纳可复用的经验和坑）。
+> 调试通道：`DEBUG_USB_CONSOLE=1` 构建的内核（`build.yml` 的 `debug_console=true`），
+> 用 128KB RAM 环 + CDC-ACM（`0525:a4a8`）把 printk 从 USB 送出来，全程无 TTL/UART。
+> 所有实验都走 RAM 引导（`scripts/kernel/ramboot_test.py`，mainline U-Boot `0x21DF0000` → `bootm 0x20448000`），
+> **不写 flash**，设备断电重上电即回原系统。
+
+---
+
+## 1. 当前成果（截至 2026-12-28）
+
+| 项目 | 状态 | 证据 |
+|---|---|---|
+| 自编 3.4.110-rt140 内核在真机启动 | ✅ | dbg24 首次走完所有 initcall；dbg25 挂到原厂 squashfs rootfs；dbg28 用户态全通 |
+| SPI NOR 8MB 识别 / 6 分区 / rootfs 挂载 | ✅ | `spi-nor-dt: HS25LQ64A (8192 Kbytes)`、`6 cmdlinepart partitions found`、`VFS: Mounted root (squashfs) on 31:4` |
+| nvrofs（jffs2 LZMA）、zram swap | ✅ | `CONFIG_JFFS2_LZMA=y`、`zram swap 12284k` |
+| WiFi（AIC8800DC/SDIO） | ✅（调试内核） | `mmc0: new SDIO card`、`wlan0: AP started`、`br0: port 1(wlan0) forwarding`、`get_chip_temp degree=33..36` |
+| 普通（非调试）内核 RAM 启动 | ✅ | dbg30：bootm 后 1s 接管 USB，11s 出现 `19d2:0581`（原厂定制 rootfs 的 RNDIS+AT/LOG 复合设备） |
+| 用户态系统稳定 | ✅ | `http://192.168.100.1/index.html` 200、`:8080/api/state` 200（登录后 `sys` 正常），`uname -a` = 自编内核 |
+| 内核写入 flash（`/mnt/imagefs/cpuap_*.lzma`） | ⚠️ 待真机验证 | 已准备 `apply_imagefs.py`（SSH 写入 + 备份 + 删除多余分块），风险与回滚见第 6 节 |
+| 4G/AT/语音 | ❌ 预期不可用 | 闭源 `cpko` 业务逻辑不在公开源码树，相关符号走 weak 桩（返回 0） |
+| SSH 二次连接 | ⚠️ 待查 | 首次连接成功，之后 port 22 refused；Web/8080/53 正常 |
+
+## 2. 调试通道（为什么没有 UART 也能看到启动日志）
+
+无 TTL 情况下，最终稳定方案是「内核内 RAM 环 + USB CDC-ACM 回放」：
+
+1. `kernel/printk.c` 的 `vprintk` 每格式化一行就 `zx_bootlog_add()` 写入 128KB 环（`zx_bootlog_ring`，记录 `head/tail/sent`）。
+2. `drivers/usb/gadget/zx_dbg_acm.c` 注册一个最简 CDC-ACM gadget（**PID `0x0525:0xa4a8`**），复用 `g_android.o` 里的 composite/u_serial/f_acm 代码（因为 vendor Makefile 把 android.c 整包编成一个 obj，不能再链接 stock `g_serial`）。
+3. `subsys_initcall` 启动 `zxbootlog` 线程，等主机连接后（`wait_for_completion(&zx_bl_conn)`）不断把环里 `sent..head` 的字节经 `zx_gs_console_write()` 写入 gs_buf（绕过 ttyGS0 的 `open_count` 检查，直接用了 gs_buf + `gs_start_tx`）。
+4. 当 `sent` 追平 `head` 时写一条状态标记并**从环头重放**：
+   `ZXD1 p=编号 it=迭代 head=尾 head 值 tail= sent= ws/wa/da/sp/oc/wpe/pu/su`。
+   - 早期枚举/应用尚未打开串口时写出的字节会被丢掉，所以「重放整环」是拿全日志的关键。
+   - 宿主 `ramboot_test.py --debug-log FILE` 读到的就是这一股流；用 `ZXD1` 里最大 `head` 的那一遍完整环即可还原最终状态（`scripts/kernel/extract_ring.py <usklog.bin> <out.txt>` 即按此抽取 head 最大且 tail==0 的完整环）。
+   - 判定内核是否还活着：多次重放里 `head` 是否继续增大；若 `head` 不再变化且流断了，说明内核 panic/挂死（USB gadget 也随之冻住）。
+
+常用调试内核配置：`DEBUG_USB_CONSOLE=1` 会把 `uz901_8m_debug.fragment` 合并进来（g_serial/CDC-ACM、关闭抢占等），并把 uImage 名改成 `Linux-3.4.110-rt140-dbg`。
+
+## 3. 踩坑与根因（按主题）
+
+### 3.1 时钟 / 同步子系统：RAM 引导后「时间不走」的连锁反应
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| 内核很早卡在 `_hw_spin_lock` 自旋，永不返回 | 硬件锁 `hwlock_regs[hwid]&1` 读回恒为 busy（RAM 引导未走原厂初始化，或 realm 状态残留） | `arch/arm/mach-zx297520v3/spinlock.c` 旁路忙等并 `pr_warn`，打印一次 `zxfix: hwlockN busy val=... bypassed` |
+| 某次 timer refresh 后不再前进 | `include/mach/timex.h` 的 REFRESH ACK 轮询没有超时 | 加 20000 次上限并打印 `zxfix: timer refresh ACK timeout base=...` |
+| `zx29_kpd_init` 卡在 `msleep(1)`；`mdelay` 却正常 | clocksource 用的 32K `ap_timer3`（`base=0xf8446000`）在 RAM boot 下 REFRESH ACK 超时/不计数 → ktime/jiffies/hrtimer 冻结 → `msleep` 永远不醒 | `SOURCE_CLK_PERSISTENT` 从 `1` 改 `0`，clocksource 切到同块 26M/8 = 3.25MHz 的 `zx29_ap_timer4`（日志 `Switching to clocksource zx29_ap_timer4`） |
+| 调试线程用 `msleep` 时无声卡死 | 同上，在时钟修好之前 `msleep` 不可用 | 调试路径统一 `mdelay(1)+yield()`；`mdelay` 用忙等，不依赖 tick |
+
+> 经验：拿到一个「能跑到某个 initcall 就停」的现象时，先查 clocksource 是否在计数（`sched_clock`/`clocksource` 切换打印、timer refresh 打印），再怀疑具体驱动。`msleep` 不醒而 `mdelay` 正常 = 时钟源/tick 问题。
+
+### 3.2 printk / console：无 UART 时的隐形死锁
+
+- **无界忙等**：`drivers/tty/serial/zx29_uart.c` 的 `zx29_uart_console_putc()` 在 `UART_FR_TXFF`（TX FIFO full）上死等。RAM 引导时 ttyS1 的时钟/TX 状态可能异常，TXFF 一直为 1 → 任何在 initcall 里的 `printk` 卡死（dbg22 的「最后一行 `alloc size: 96`」就是挂在**下一行 printk 的 console 路径**，不是内存分配）。修法：忙等加 `zx_spin > 200000` 上限。
+- **PREEMPT_RT 下的 console 锁**：`console_trylock_for_printk`/`console_unlock` 路径在多处会阻塞；调试版（`DEBUG_USB_CONSOLE=1`）直接把 printk 钩子做成 **ring-only**：`zx_bootlog_add()` 后解锁并 `return`，完全不进 console。普通版则把 `console_trylock_for_printk()` 里的 `int lock = ...` 改成 `int lock = 0`（printk 只入 log buffer，不调用 console 驱动），副作用：普通内核对物理 ttyS1 不再有 console 输出（用户态自己 `write` `/dev/ttyS1` 不受影响）。
+- **`autostub` 的弱符号坑（两个）**：
+  1. `read_only_partition_name` 本应是**数组数据**，因为 `CONFIG_PARTS_GUARD` 没开、`partition_guard.c` 没编，`autostub.py` 生成的是 `__weak int read_only_partition_name(void){return 0;}`——函数！`strcmp(part->name, read_only_partition_name[i])` 读到的是代码字节 → 数据访问异常（`Unable to handle kernel paging request`，PC=`strcmp`）。修法：`uz901_8m.fragment` 打开 `CONFIG_PARTS_GUARD=y`，并在 `System.map` 里核对符号变成 `D` 段（数据）。
+  2. `sem_SysEntry` 未初始化：`rc` 写 `/proc/sys/kernel/sysentry` 时 `up(&sem_SysEntry)` 的 `r0=0` → oops。修法：`kernel/sysctl.c` 里加 `struct semaphore sem_SysEntry = __SEMAPHORE_INITIALIZER(sem_SysEntry, 0);`。核验：`System.map` 中符号在已初始化数据段。
+
+### 3.3 panic / oops 会直接杀掉你的 USB 调试通道
+
+- dbg23 把 printk 做成 ring-only 后启动飞快，但内核在宿主打开调试串口前就走到 `init_post` 的 `panic("No init found")`（RAM boot 没 rootfs）；panic 会关中断/停调度 → UDC 控制请求无人应答 → 宿主 `SetCommState` 阻塞几分钟、收到 **0 字节**。
+- dbg24 引入 `zx_bootlog_park()`：把 `init_post` 的 `panic("No init found...")` 与 `kernel/panic.c` 的 `panic()`（`bust_spinlocks(0)` 之后）替换为「开 IRQ + `msleep(500)` 死循环」。内核不再死、调度继续、回放线程仍能把环送出来。dbg24 因此第一次拿到完整启动日志（132MB 抓取，环 head 33559）。
+- **经验**：任何会导致 panic 的路径（无 rootfs、缺驱动、oops）都会让 USB 调试通道瞬间消失，表现为「宿主打开串口超时」而不是「日志里有 panic」。要么先 park，要么保证 rootfs/init 存在。
+- 涉及 `init/main.c` 的 `init_post` 与 `kernel/panic.c` 的补丁都属于调试构建；普通内核不要 park。
+
+### 3.4 内核配置/数据缺失（会让启动半路失败）
+
+| 现象 | 根因 | 修法 |
+|---|---|---|
+| `VFS: Cannot open root device "mtdblock4"`，`spi-nor-dt: JEDEC ids: 5e, 50, 17` 不识别 | 公开树的 `spi-nor.c` 32K 表只有 16MB 型号；原厂 stock 内核多 5 个 8MB 型号（从 stock uImage 的 `flash_info` 表反解）：`P25Q64SL 0x856017`、`BY25FQ64EL 0x686017`、`HS25LQ64A 0x5e5017`（本机）、`XM25LU64C 0x164117`、`SK25LP128 0x257018`，均 32K×256 sector、page 256、QUAD_READ | `build-kernel.sh` 的 `# 7g)` 在 32K 表插入这 5 项（现在无条件生效，普通构建也带） |
+| `jffs2: compression type 0x08 not available` 刷屏 | nvrofs(mtd1) 是 LZMA 压缩的 jffs2，fragment 没开 `JFFS2_LZMA`/`JFFS2_COMPRESSION_OPTIONS` | `uz901_8m.fragment` 打开两项 |
+| WiFi SDIO 卡完全枚举不到（`host doesn't support card's voltages` / mmc0/mmc1 报 -22） | 我们的 fragment 未开 `CONFIG_AIC8800_MIFI_EN`，走 `#else` 分支给 WiFi 上电的 GPIO 是 123/129（ufi 板），而本机是 miFi 板的 GPIO 85（chip EN）/130（power EN）；stock 内核字符串里只有 `aic_mifi_en`/`aic_mifi_power_en` | `uz901_8m.fragment` 加 `CONFIG_AIC8800_MIFI_EN=y`（dbg28，WiFi 全通：SDIO 卡识别、固件加载、wlan0 AP、br0 转发、温控轮询） |
+
+### 3.5 调试 gadget 本身的坑（0525:a4a8）
+
+- **PID 冲突**：最初用 `0x0525:a4a7`，Windows 的 ZTE NMEA 驱动（`oem74.inf`）会抢绑并报 Code 10（设备无法启动）→ 改 `0x0525:a4a8`，`usbser.sys` 正常绑定成 COM 口。
+- **收不到字节**：ttyGS0 从未被用户态打开，`gs_open_count` 为 0，early console write 被 `open_count` 检查挡掉；且 `port_usb` 在枚举完成前为 NULL。修法：绕过 `open_count`，惰性分配 `gs_buf`/`gs_alloc_requests`，在 `gserial_connect()`（`port->port_usb = gser` 之后）用 `complete(&zx_bl_conn)` 唤醒线程。
+- **线程卡住/空转**：
+  - 用 `msleep` 会因时钟源问题永久睡死（见 3.1），后改 `wait_for_completion` + `mdelay(1)+yield()`；
+  - 若线程空转不 `yield` 会饿死 `kernel_init` 导致枚举失败（st2）；
+  - 不要在枚举/复位期发数据，宿主侧应以「出现 `0525:a4a8` 且 `SetCommState` 成功」为准；
+  - 宿主 `usb_present()` 只靠 PowerShell 查询时偶发返回空集，`ramboot_test.py` 已加 pyserial `list_ports` 兜底。
+- **输出量很大**：一次启动日志 27~77KB，`--debug-log-seconds` 要给够（60s 常见只抓到前 12KB 就因内核 panic 截断；dbg24 起 pad 后 200s 抓 132MB 重放流）。真实还原看 `ZXD1 head` 最大值。
+
+### 3.6 调试构建 ≠ 普通构建（dbg29 的教训）
+
+- 前三轮把「RAM 引导必需补丁」放进了 `DEBUG_USB_CONSOLE=1` 条件块，结果 `debug_console=false` 的普通内核（dbg29）启动后 USB 拓扑 60+240 秒完全不变——内核压根没跑起来：① 少了 hwlock bypass / timer ACK 限时 / clocksource 切换 / spi-nor 8MB id；② printk 仍会走 ttyS1 console 的无界 TXFF 忙等。
+- 修法（dbg30）：`build-kernel.sh` 把 `# 6)`（hwlock/timer/clocksource）与 `# 7g)`（spi-nor 8MB id）移出 DEBUG 块无条件生效；新增 `# 2c)` 块给普通内核做 printk-console 解耦（见 3.2）。dbg30 普通内核真机启动成功：`19d2:0581` RNDIS 复合设备、Web 后台 200、8080 API 200。
+- 另：`Linux-3.4.110-rt140` 与 `-dbg` 的 uImage 名不同；`ramboot_test.py` 用 `--debug-log` 才会去找 `0525:a4a8`，普通内核不会出现该 gadget（它跑原厂 android gadget，由 rootfs 配置成 `19d2:0581`）。
+
+## 4. 复现与工具清单
+
+| 工具/文件 | 用途 |
+|---|---|
+| `scripts/kernel/build-kernel.sh` + `uz901_8m.fragment` / `uz901_8m_debug.fragment` | 构建普通/调试内核（Actions `build.yml`，`debug_console` 输入） |
+| `scripts/kernel/ramboot_test.py --uboot u-boot_state.bin --kernel uImage_20448000.bin [--debug-log FILE] [--debug-log-seconds N]` | RAM 引导 + YMODEM 加载 + bootm；调试内核会自动等 `0525:a4a8` 抓日志 |
+| `scripts/kernel/build-uboot.sh` + `.github/workflows/uboot-ramboot.yml` | 构建 mainline U-Boot（`1337:0042` ACM 控制台，`loady 0x21000000`） |
+| `u-boot_state.bin` / `uImage_20448000.bin` | 本地实验产物：U-Boot 镜像、自编内核的 uImage（64B 头 + 原始 Image，`load=ep=0x20448000`；用 `scripts/kernel/mkprobe_uimage.py <Image> <out> 0x20448000 <name>` 打包） |
+| `ramboot_test.py` 的步骤 | ①（可选）整片 8MB 备份；② BootROM → openloader → U-Boot；③ U-Boot ACM 串口 `loady` + YMODEM；④ `bootm` + USB 拓扑监视 |
+| 调试内核的观测 | 环 status `ZXD1`（head/tail/sent）+ initcall 追踪 `ZXIC <fn>`/`ZXIR <fn> <ret>`（dbg21 起）+ `ZXM basic_setup_done/entering init_post/initmem_freed` + `ZXP`（dbg23 的 PM 子步骤） |
+
+**定位一个「启动到一半停住」问题的顺序（实战有效）**：
+1. 先抓完整日志（无 UART 用 USB 调试内核；注意 panic 会杀 USB，必要时 park）。
+2. 看最后一条 `ZXIC` 有没有配对 `ZXIR` → 得到卡住的 initcall 地址 → 用对应版本 `System.map` 解析符号（**务必取同一次构建的 System.map**）。
+3. 反汇编该函数确认卡点（如 `msleep`/自旋/`printk`/外设寄存器等），再决定打补丁。
+4. 若日志在环里截断：确认 `head` 是否停滞、USB 是否还枚举——区分「内核死」与「传输慢」。
+5. 修复后先确认普通构建也带有该修复（别只修调试内核）。
+
+## 5. 验证方法（没有 TTL 时的「眼睛」）
+
+- **USB 拓扑时间线**（普通内核，dbg29/30 用的方法）：`bootm` 后 `1337:0042`（U-Boot ACM）消失 = 内核接管 USB；随后出现什么设备由 rootfs 配置决定。本机定制 rootfs 为 `19d2:0548` → `19d2:0581`（ZTE 复合 RNDIS+AT/LOG）；若设备变砖/内核没跑，`1337:0042` 会一直挂着。
+- **主机网络侧**：RNDIS 网卡拿到 `192.168.100.100/24`，网关 `192.168.100.1`；`curl http://192.168.100.1/index.html` 返回自建后台页；`:8080/api/state` 需登录（口令 `12345678` md5 变换）；`uname -a` 的构建时间/版本号可确认跑的是哪次构建的内核。
+- **调试内核侧**：USB `0525:a4a8` → CDC-ACM，重放流里搜关键字（`HS25LQ64A`、`Mounted root`、`wlan0: AP started`、`ZXIR c0... 0`、`oops`/`panic`/`park`）。
+- **hub_watch.ps1**（早期无日志阶段）：60ms/12ms 轮询 hub 端口状态，把 USB 断连/重连画成时间线；后来仅在需要「看 USB 是否被内核复位」时用。
+
+## 6. 风险与下一步
+
+1. **把自编内核写进 flash 的 imagefs（`/mnt/imagefs/cpuap_*.lzma`）**：
+   - stock U-Boot 的 `fs_load_arm_image_linux` 按 `/cpuap_%02d.lzma` 从 0 递增读到「文件缺失」即止，所以新包只有 20 块时必须同时**删除旧 20..22 块**，否则末尾会混入旧内核分块导致解压/校验失败。
+   - 流程：先 `apply_imagefs.py check`（只读确认挂载与现有文件）→ `backup`（把原 23 块下载到本地留底）→ `apply`（remount rw、上传新块、删多余块、回读校验）。
+   - **风险**：内核位于 imagefs，如果新内核无法启动，系统无法自行回滚；恢复路径只能是 BootROM 短接 + uboot_failsafe / 编程器（现有 `zx_rescue.py` 的 failsafe 流程只封装了 mtd4 写入，mtd3(imagefs) 的写入方式需先验证），或拆 flash 用编程器写回整片备份。因此**在写入前必须确认设备已能稳定进入 BootROM 下载模式**，并准备好整片 `backup_8M.bin`。
+   - 备选：先把根分区/内核放在可回滚的介质或保留原厂内核对 SSH 等做用户态增强，不急于动 imagefs。
+2. **SSH 问题**：RAM 引导自编内核后，SSH 首次连接成功、随后端口 refused，Web/8080/53 仍正常。需要在设备上查 `dropbear`/`inetd`/`wb-boot.sh` 进程与防火墙（`iptables -L -n`、`netstat -lntp`、`dmesg`）确认是否因我们的内核缺某项配置或自定义 rootfs 的启动脚本被改写。调试内核（`0525:a4a8`）与普通内核（`19d2:0581`）都应复测。
+3. **4G/AT**：公开源码树缺原厂闭源 `cpko`（`cpko_stub.c` 49 个 weak 桩）；若要求 LTE 可用，参考 OpenWrt 社区路线（主线内核 + 自实现协议逻辑/SRS 或原厂 blob shim，见 `p2-kernel-build.md` 7.1），不属于当前 vendor 3.4 内核修补的目标。
+4. **WiFi 实机接入**：dbg28 已证明 SDIO 固件加载、AP 启动、WPA key 下发与 br0 转发；还需做一次真实 STA 接入 + 上网吞吐/稳定性验证（以及 hostapd/dnsmasq 配置与 4G WAN 上行的联动）。
+5. **调试补丁与普通补丁分离**：保持「RAM 引导必需修复无条件生效、调试专用（bootlog/gadget/park/initcall 追踪）只在 `DEBUG_USB_CONSOLE=1`」的原则，避免 dbg29 的回归。
+6. **文档与版本**：每次实机验证后就地更新 `docs/p2-kernel-build.md` 第 8 节时间线与本文的成果表；刷机前先备份整片与 imagefs 分块；记录每次构建的 commit / run id / Image sha256，便于复现。

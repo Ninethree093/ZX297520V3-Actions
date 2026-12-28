@@ -1,8 +1,9 @@
 # Step 4：P2 自编内核构建记录（2026-12-25 已打通）
 
-> 状态：**GitHub Actions 的 kernel job 已成功**，从公开源码树 `zx297520v3-mainline/linux-3.4`
-> 编出 UZ901（ZX297520V3 / 8M NOR）可打包的内核，产物大小远低于 imagefs 预算。
-> **尚未在真机上启动验证**（见第 6 节）。
+> 状态：**已编译打包 + 已在真机 RAM 引导启动成功**（2026-12-28）。
+> 从公开源码树 `zx297520v3-mainline/linux-3.4` 编出 UZ901（ZX297520V3 / 8M NOR）内核，产物大小远低于 imagefs 预算；
+> RAM 引导（不写 flash）已验证：调试版跑到原厂 rootfs + 用户态 + WiFi，普通版启动到原厂定制 rootfs 的 Web/RNDIS（第 8 节）。
+> 尚未验证写入 flash（imagefs）后的冷启动与回滚；经验/踩坑另见 `docs/p2-kernel-debug-lessons.md`。
 
 ## 1. 构建入口
 
@@ -59,7 +60,7 @@
   - stock 内核里能搜到 `zCatAgt`、`zOss_NvItem`、`zpsi` 等字符串，说明原厂把闭源的 `cpko`（协议栈/AT/PSM/NV 业务逻辑）**直接链接进了内核**（`drivers/cpko/cpko_main.c` 只是 `obj-m` 外壳，真正的 blob 不在公开树里）。
   - 因此本构建的 `zOss_NvItemRead/Write`、`zAti2_Send/Open`、`zUsat_*`、`zDrvLpm_*`、`zPutSkb2Psbuf`、`psm_*` 等全部走 weak 桩：**能开机 ≠ 4G 能用**。WiFi（AIC8800）、USB gadget、SPI NOR、串口/SSH/Web 这些不依赖 cpko 的部分才是有希望工作的部分。
   - 若目标是 LTE 可用，参考 OpenWrt 社区路线：主线内核 + 自己实现业务逻辑（srsUE）或把原厂 `cpko.ko` 做用户态/内核 shim（见第 7 节）。
-- 需要逐项验证：开机、WiFi（AIC8800/hostapd）、USB ADB/RNDIS、SSH/Web、`uz901 status`、zram swap、看门狗、温控（`/sys/zx_tsc`）。
+- 回归状态（2026-12-28 RAM 引导）：开机 ✅、rootfs 挂载 ✅、nvrofs jffs2 ✅、zram swap ✅、WiFi AIC8800DC AP ✅（调试内核）、USB RNDIS 复合设备 + Web 后台 + 8080 API ✅（普通内核）；SSH 二次连接待查；4G/AT 因缺 `cpko` 不可用；ADB、`uz901 status`、看门狗、温控用户态接口待逐项回归。
 
 ## 6. 下一步（真机验证）
 
@@ -110,7 +111,7 @@
 ### 7.2 其他公开资料
 
 - 酷安站内搜索 `ZX297520V3` 未能直接打开（`coolapk.com/search?q=...` 返回页面不存在），没有拿到酷安原帖；以下为可交叉验证的公开资料：
-  - ZX297520V3（V3T）为**单核** Cortex-A7，V3V 才是双核；芯片内 AP（用户应用处理器）与 CAP/PS（协议栈处理器）分离，Linux 跑在 AP 侧，基带协议栈在 PS 侧 —— 对应源码里的 `ARCH_ZX297520V3_CAP` / `ICP_CHANNEL_PSM` / `zDrvRpMsg_*` 等。
+  - ZX297520V3（V3T）为**单核**（旧资料写 Cortex-A7；实测 `MIDR=0x410fd034` 为 Cortex-A53 r0p4，见 8.1 更正）；芯片内 AP（用户应用处理器）与 CAP/PS（协议栈处理器）分离，Linux 跑在 AP 侧，基带协议栈在 PS 侧 —— 对应源码里的 `ARCH_ZX297520V3_CAP` / `ICP_CHANNEL_PSM` / `zDrvRpMsg_*` 等。
   - 百度百科参数：28nm LTE Cat4 基带 SoC，内置 LPDDR2，支持 Linux OS，接口含 RMII/USB 2.0/UART/I2C/SDIO 3.0 等。
   - UZ901 v1.6 资料（`Mio-sha512/uz901-v1.6`）与 CSDN 相关文章提供了分区、刷机与硬件细节，与本仓库 `docs/flash-and-rescue.md`、`docs/kernel-analysis.md` 一致。
 
@@ -149,3 +150,7 @@
    - 副作用：普通内核对 1.8V 物理串口（ttyS1）没有 console 输出；用户态写 `/dev/ttyS1` 走 uart_start 不受影响。
    - 锚点在本地源码树核对：printk.c 唯一 1 处、zx29_uart.c 唯一 1 处、spinlock.c 1 处、timex.h 3 处、`SOURCE_CLK_PERSISTENT` 1 处。注意 build.log 只含 make 输出，补丁命中与否需靠 Image 字符串或构建 step 日志确认。
 3. **真机观察方法**（`fw/work/ramboot/trace_dbg30.py`）：RAM 引导后 `bootm` 输出 "Starting kernel..."，之后靠宿主 USB 拓扑变化判断：原厂 U-Boot gadget `1337:0042` 消失 = 内核接管 USB；随后出现的 gadget 取决于 flash 里 rootfs 的配置（本机为 `19d2:0581` RNDIS 复合设备，主机网卡 `192.168.100.100/24`）。
+
+### 8.4 经验与踩坑总结
+
+见 [`docs/p2-kernel-debug-lessons.md`](p2-kernel-debug-lessons.md)：无 UART 调试通道（RAM 环 + CDC-ACM `0525:a4a8` + 整环重放 + `ZXD1` 状态行）、时钟/printk/panic/配置/调试 gadget 各类坑与根因、定位卡点的标准流程、验证方法与写入 imagefs 的风险提示。
