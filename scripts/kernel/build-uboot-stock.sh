@@ -173,12 +173,18 @@ PYEOF
 cat include/config.h > "$OUT/config.h"
 
 # make: clear stale config.tmp duplicates from previous runs
-echo "== building u-boot.bin"
-make ARCH=arm CROSS_COMPILE=$CROSS -j"$JOBS" u-boot.bin > "$OUT/build.log" 2>&1 || {
-  echo "ERROR: U-Boot build failed; tail of build.log:" >&2
+echo "== building objects (platform)"
+if ! make ARCH=arm CROSS_COMPILE=$CROSS -j"$JOBS" platform > "$OUT/build.log" 2>&1; then
+  echo "ERROR: U-Boot platform build failed; tail of build.log:" >&2
   tail -60 "$OUT/build.log" >&2
   exit 1
-}
+fi
+echo "== linking + compressed bin (u-boot.bin)"
+if ! make ARCH=arm CROSS_COMPILE=$CROSS -j"$JOBS" u-boot.bin >> "$OUT/build.log" 2>&1; then
+  echo "ERROR: U-Boot image build failed; tail of build.log:" >&2
+  tail -60 "$OUT/build.log" >&2
+  exit 1
+fi
 ls -l u-boot.bin compressed_bin/compressed.bin compressed_bin/compressed.gz System.map
 
 # --- package flash image ----------------------------------------------------
