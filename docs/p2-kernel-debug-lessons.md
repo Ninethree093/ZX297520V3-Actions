@@ -101,6 +101,23 @@
 - 修法（dbg30）：`build-kernel.sh` 把 `# 6)`（hwlock/timer/clocksource）与 `# 7g)`（spi-nor 8MB id）移出 DEBUG 块无条件生效；新增 `# 2c)` 块给普通内核做 printk-console 解耦（见 3.2）。dbg30 普通内核真机启动成功：`19d2:0581` RNDIS 复合设备、Web 后台 200、8080 API 200。
 - 另：`Linux-3.4.110-rt140` 与 `-dbg` 的 uImage 名不同；`ramboot_test.py` 用 `--debug-log` 才会去找 `0525:a4a8`，普通内核不会出现该 gadget（它跑原厂 android gadget，由 rootfs 配置成 `19d2:0581`）。
 
+### 3.8 自编厂商 U-Boot：编译打通，以及 zloader/BootROM 验签链（2026-12-28）
+
+- **构建产物**：`scripts/kernel/build-uboot-stock.sh` + `.github/workflows/uboot-stock.yml`（run 52234114335 成功）从公开树 `zx297520v3-mainline/u-boot`（master）用 gcc 4.9.2 `arm-linux-gnueabi-` 编出 UFI_MINI / 8MB 32K-NOR 版厂商 U-Boot：
+  - `u-boot.bin` 244,948B；`compressed.bin` 155,312B；`uboot_flash.bin` 163,840B（0x28000，`sha256=6dbacff8c6cd94153c386e99d3b3253f9cbeec69242c1ae99fec705a90fd122d`）。
+  - 打包布局与原厂一致：`[0x000..0x17f 全 0 的 384B 签名头区] + [0x180 起 64B uImage: name "ZX297520", load=ep=0x21ef0000, size=155312, hcrc/dcrc 正确] + [compressed stub + gzip(u-boot)] + 0xFF 补齐`；stub 前 0x60 字节与原厂 `compressed.bin` 完全一致。
+  - 源码补丁：Makefile `GZIP=gzip -c` 且 `COMPRESSED_LDFLAG += -Wl,--build-id=none`；`spi-nor.c` 32K 表补 5 个 8MB NOR id；`config_defaults.h` 去掉 `CONFIG_ZX297520V3E_VEHICLE_DC`；`efuse.c` 的 `secure_verify()` 对 AP 镜像（`!rootfs_flag && !m0_flag && !zsp_flag`）直接返回 0；`include/config.h` 补 `UFI_MINI / UFI_MINI_32K_NOR / NOR_FLASH / JFFS2_COMPRESS`。
+- **公开树缺失的 out-of-tree 头/宏（全部补在生成的 `include/dma_cfg.h`）**：`dma_cfg.h` 本体、`pub_flags.h`（`T_IMG_SIZE/T_FLAGS_INFO`）；IRAM 常量取自内核 `iomap.h` 或 zloader 反汇编——启动模式交接 `0x82002bc4`(ZLOAD 模式 0x12345678)/`0x82002bc8`(NOR 启动 0x55555555)、`POWERON_TYPE_ADDR=0x82002cc0`、`CFG_SECURE_PUK_ADDR=0x82002ccc`、`WDT_IRAM_BASE=0x82002dcc`（WDT_NV/PS/AP/PHY_SWITCH 等一组 0x82002dd0..dec）、`FB_REGSTER_FLAG=0x82002df0`、`M0_IMAGE_READY_FLAG_ADDR=0x82002df4`、`BOOT_FLAG_ADDR=0x82002df8`、`EXCEPT_FLAG_ADDR=0x82002dfc`、`MMC_FLAG_ADDR=0x82002e00`、`IRAM1_BASE_ADDR=0x82002400`、`IRAM_BASE_ADDR_OS_STATISTIC=0x82004c00`。
+- **构建坑**：
+  1. `u-boot.bin` 目标不依赖 `System.map`，脚本里 `ls ... System.map` 失败会让 set -e 直接退出（现象：日志末尾已 `compressed end!` 但 workflow exit code 2）；需单独 `make System.map || true`。
+  2. Ubuntu 的 gcc/binutils 默认给链接产物加 `.note.gnu.build-id`，而 `compress/compressed.ld` 没放置该段 → ld 把 64 字节 ELF note 放在 `.text` 前面，`compressed.bin` 开头变成 `04 00 00 00 14 ... GNU ...` 而不是 ARM `mov r0,r0`（`0000a0e1`）。若不修，UBoot stub 在 0x21ef0000 执行到 note 数据必崩。加 `-Wl,--build-id=none` 并在脚本里断言 `compressed.bin[:4]==00 00 a0 e1` 即可。
+- **关键障碍——原厂 zloader 也会验签 U-Boot（反汇编 `zloader.bin` 证实）**：
+  - U-Boot 分区镜像前 384B 是 `[0x00..0x7f 公钥 E（全 0，仅 0x7c 处 0x00010001=65537）][0x80..0xff 1024-bit RSA 模数 N][0x100..0x17f RSA-1024 PKCS#1 v1.5 签名]`；`MD5(前 0x100 字节) == 711b719b 1dc2b555 2c4c0701 cf9b5fa2` 正好等于本机 efuse `puk_hash`。
+  - zloader 的校验入口（反汇编基址 0x100000，文件偏移 0x10e8）：① 硬件 MD5 算镜像头前 0x100B，与 efuse `puk_hash` 比较（失败 `Puk hash verify fail!`）；② 用头里的 `(e,N)` 做 RSA 解出签名，比较其末 16B 与 `MD5(uImage 头 64B + payload)`（载荷从 RAM `load-0x40` 处、长度 `size+0x40`；失败 `SignImage Verify Fail!`）；③ 全过才跳到 uImage `ep`。本机 `secure_flag=0xf86309ff`（低字节 0xFF）+ puk_hash 非零 → 校验开启。`EFUSE_BYPASS` 位（`0x140140` bit0，实测读 0、写不进）在 zloader 里只切换哈希来源（efuse 还是内置副本，值相同），**不会跳过 RSA 校验**。
+  - 因此只把 `uboot` 分区换成自编（384B 全 0 头）必然被 zloader 拒绝（表现预计是白灯无输出；`uboot-mirr` 回退同样会验签）。zloader 自身也是同样格式签名（头 0x10..0x10f 为 E/N、0x110..0x18f 为签名），且 BootROM 在 fused 设备上对 flash 里的 stage1 也做 MD5+RSA 验签（见 rva3/CVE-2026-40003 分析：`verify_and_jump(Header*)`，验不过会回退 USB 下载模式）→ 直接改 zloader 也大概率被 BootROM 拒绝，需要实机验证并准备回滚。
+- **从 stock 内核直接擦写受保护分区（实测可行，免短接）**：stock 内核 `/dev/mtd0..5` 全在、`MEMGETINFO flags=0xc00`、erasesize 0x8000；但 `spi-nor.c` 的 `read_only_partiton_check()`（`partition_guard.c`：`zloader`/`uboot`）会让 `MEMERASE` 返回 EROFS。mtdchar 有自定义 ioctl `WRITEENABLE=_IOR('M',24,int)`（`0x80044d18`）→ 置全局 `g_zload_read_only_flag=1` 后该检查直接 return 0；用静态 ARM 小工具 `mtdtool`（先 ioctl WRITEENABLE，再 MEMERASE + write）已实测把原 `uboot` 分区原样重写并回读 md5 一致（`b94738c7…`，未重启）。`/dev/mem` 亦可 mmap 读写寄存器（读 efuse 0x121b040=0xf86309ff 正常）。
+- **下一步（未实机执行，需确认）**：先只把 patch 过验签入口的 zloader（`0x10e8: f0 b5 b8 b0 → 00 20 70 47` = `movs r0,#0; bx lr`）写入 mtd0、重启看能否正常回 stock 系统（验证 BootROM 是否接受改过的 zloader；若 BootROM 拒绝应自动落 USB DL，可用 `zx_rescue.py` 恢复整片 `device_full_now.bin`）；若通过，再写自编 `uboot_flash.bin` 到 mtd2，最后把 dbg30 内核写入 imagefs 验证 flash 冷启动。
+
 ## 4. 复现与工具清单
 
 | 工具/文件 | 用途 |
