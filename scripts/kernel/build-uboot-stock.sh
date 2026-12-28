@@ -100,6 +100,7 @@ cat > "$SRC/include/dma_cfg.h" <<'HDR'
  * handoff word polled by the M0 loader (IRAM0 + 0x2df4). */
 #define CFG_SECURE_PUK_ADDR                 0x82002CCCUL
 #define M0_IMAGE_READY_FLAG_ADDR            0x82002DF4UL
+#define POWERON_TYPE_ADDR                   0x82002CC0UL
 #endif
 HDR
 cat > "$SRC/include/pub_flags.h" <<'HDR'
