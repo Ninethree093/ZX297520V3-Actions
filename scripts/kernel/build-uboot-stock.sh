@@ -104,6 +104,19 @@ cat > "$SRC/include/dma_cfg.h" <<'HDR'
 #define MMC_FLAG_ADDR                       0x82002E00UL  /* WDT_IRAM_BASE + 0x34 */
 #define BOOT_FLAG_ADDR                      0x82002DF8UL  /* M0_READY + 4 */
 #define EXCEPT_FLAG_ADDR                    0x82002DFCUL
+/* WDT IRAM flag block (drivers/watchdog/zx_soft_wdt.c in the kernel):
+ * WDT_IRAM_BASE = SECURE_PUK_BASE + 0x100 */
+#define WDT_IRAM_BASE                       0x82002DCCUL
+#define WDT_NV_ADDR                         0x82002DCCUL
+#define WDT_GLOBAL_COUNT_ADDR               0x82002DD0UL
+#define WDT_PS_TIMEOUT_ADDR                 0x82002DD4UL
+#define WDT_AP_TIMEOUT_ADDR                 0x82002DD8UL
+#define WDT_PHY_TIMEOUT_ADDR                0x82002DDCUL
+#define WDT_M0_SWITCH_ADDR                  0x82002DE0UL
+#define WDT_PS_SWITCH_ADDR                  0x82002DE4UL
+#define WDT_AP_SWITCH_ADDR                  0x82002DE8UL
+#define WDT_PHY_SWITCH_ADDR                 0x82002DECUL
+#define FB_REGSTER_FLAG_ADDR                0x82002DF0UL
 #endif
 HDR
 cat > "$SRC/include/pub_flags.h" <<'HDR'
