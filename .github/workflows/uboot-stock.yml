@@ -1,0 +1,33 @@
+name: uboot-stock
+
+# Manually triggered: rebuilds the ZTE vendor U-Boot (2011.09, ZX297520V3
+# UFI_MINI, 8MB 32K-sector NOR) from the public zx297520v3-mainline/u-boot
+# tree, with the AP kernel signature check bypassed and the 8MB NOR ids added,
+# packaged as the stock flash layout (uboot_flash.bin, 160KB partition image).
+#
+# Used to flash the "uboot" partition so that the unsigned self-built kernel
+# can be booted by the stock boot chain (see docs/p2-kernel-debug-lessons.md).
+
+on:
+  workflow_dispatch:
+
+jobs:
+  uboot-stock:
+    name: 构建原厂 U-Boot（UFI_MINI / 禁用 secure_verify）
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 构建 vendor U-Boot
+        env:
+          OUT: ${{ github.workspace }}/out-uboot-stock
+          WORK: ${{ github.workspace }}/uboot-stock-work
+        run: bash scripts/kernel/build-uboot-stock.sh
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uz901-uboot-stock
+          path: out-uboot-stock/
+          if-no-files-found: error

@@ -1,0 +1,190 @@
+#!/usr/bin/env bash
+# build-uboot-stock.sh - rebuild the ZTE vendor U-Boot (2011.09, ZX297520V3
+# UFI_MINI / 8MB 32K-sector NOR) from the public source tree, with the AP
+# image signature check disabled, and package it in the flash layout used by
+# the stock zloader:
+#   [384-byte header area (zeros for unsigned)][64B uImage (name ZX297520,
+#    load/ep 0x21ef0000)][gzip-compressed U-Boot stub (compress/head.S)]
+# padded to the 160KB "uboot" partition (0x28000 bytes).
+#
+# NOTE: the stock zloader itself also verifies the U-Boot image signature when
+# efuse secure_flag/puk_hash are programmed (they are on UZ901).  That check is
+# bypassed separately by patching the zloader binary (see docs).
+set -euo pipefail
+export LC_ALL=C
+
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+WORK=${WORK:-$PWD/uboot-stock-work}
+OUT=${OUT:-$PWD/out-uboot-stock}
+JOBS=${JOBS:-$(nproc)}
+CROSS=${CROSS:-arm-linux-gnueabi-}
+SRC_URL=${SRC_URL:-https://github.com/zx297520v3-mainline/u-boot/archive/refs/heads/master.tar.gz}
+mkdir -p "$WORK" "$OUT"
+
+# --- cross toolchain: same gcc 4.9.2 arm-linux-gnueabi as build-kernel.sh ---
+TC_UNIV=http://old-releases.ubuntu.com/ubuntu/pool/universe/g/gcc-4.9-armel-cross
+TC_MAIN=http://old-releases.ubuntu.com/ubuntu/pool/main
+TC_DEBS=(
+  "$TC_UNIV/gcc-4.9-arm-linux-gnueabi_4.9.2-10ubuntu10cross0.6_amd64.deb"
+  "$TC_UNIV/cpp-4.9-arm-linux-gnueabi_4.9.2-10ubuntu10cross0.6_amd64.deb"
+  "$TC_UNIV/gcc-4.9-arm-linux-gnueabi-base_4.9.2-10ubuntu10cross0.6_amd64.deb"
+  "$TC_UNIV/libgcc-4.9-dev-armel-cross_4.9.2-10ubuntu10cross0.6_all.deb"
+  "$TC_UNIV/libgcc1-armel-cross_4.9.2-10ubuntu10cross0.6_all.deb"
+  "$TC_MAIN/b/binutils/binutils-arm-linux-gnueabi_2.25.1-6ubuntu1_amd64.deb"
+  "$TC_MAIN/c/cross-toolchain-base/libc6-armel-cross_2.21-0ubuntu4cross8_all.deb"
+  "$TC_MAIN/c/cross-toolchain-base/libc6-dev-armel-cross_2.21-0ubuntu4cross8_all.deb"
+  "$TC_MAIN/c/cross-toolchain-base/linux-libc-dev-armel-cross_4.2.0-7.7cross8_all.deb"
+  "$TC_MAIN/m/mpfr4/libmpfr4_3.1.2-1_amd64.deb"
+  "$TC_MAIN/i/isl/libisl10_0.11.2-1_amd64.deb"
+  "$TC_MAIN/i/isl/libisl13_0.14-1_amd64.deb"
+  "$TC_MAIN/c/cloog/libcloog-isl4_0.18.0-2_amd64.deb"
+)
+if [ "${SKIP_TC:-0}" != "1" ]; then
+  echo "== installing gcc 4.9.2 arm-linux-gnueabi cross toolchain"
+  mkdir -p "$WORK/debs"
+  for url in "${TC_DEBS[@]}"; do
+    f="$WORK/debs/$(basename "$url")"
+    [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "$url"
+  done
+  if ! ls /usr/lib/x86_64-linux-gnu/libmpc.so.3 >/dev/null 2>&1; then
+    sudo apt-get update -qq && sudo apt-get install -y -qq libmpc3
+  fi
+  for f in "$WORK"/debs/*.deb; do sudo dpkg -x "$f" /; done
+  sudo ln -sf /usr/bin/arm-linux-gnueabi-gcc-4.9 /usr/bin/arm-linux-gnueabi-gcc
+  sudo ln -sf /usr/bin/arm-linux-gnueabi-cpp-4.9 /usr/bin/arm-linux-gnueabi-cpp
+  arm-linux-gnueabi-gcc --version | head -1
+fi
+
+# --- source -----------------------------------------------------------------
+SRC=$WORK/src
+if [ ! -f "$SRC/Makefile" ]; then
+  echo "== downloading $SRC_URL"
+  rm -rf "$SRC" "$WORK/master.tar.gz" "$WORK/u-boot-master"
+  curl -fsSL --retry 3 -o "$WORK/master.tar.gz" "$SRC_URL"
+  tar -xzf "$WORK/master.tar.gz" -C "$WORK"
+  mv "$WORK/u-boot-master" "$SRC"
+fi
+echo "== source ready: $SRC ($(find "$SRC" -type f | wc -l) files)"
+
+# --- patches ----------------------------------------------------------------
+python3 - "$SRC" <<'PYEOF'
+import os, re, sys
+src = sys.argv[1]
+
+# 1) Makefile: use host gzip in the compressed U-Boot step instead of the
+#    vendor's absolute minigzip path
+p = os.path.join(src, "Makefile")
+s = open(p, encoding="latin-1").read()
+s2 = re.sub(r"^GZIP\s*=.*$", "GZIP                       = gzip -c", s, count=1, flags=re.M)
+assert s2 != s, "GZIP line not found"
+open(p, "w", encoding="latin-1").write(s2)
+print("patched Makefile: GZIP = gzip -c")
+
+# 2) spi-nor.c: add the 8MB 32K-sector NOR ids that the UZ901 flashes use
+#    (same list the stock kernel / stock U-Boot supports)
+p = os.path.join(src, "drivers/mtd/spi-nor/spi-nor.c")
+s = open(p, encoding="latin-1").read()
+anchor = '\t{"FM25M4AA", INFO(0xF84218, 0, 32 * 1024, 512, SPI_NOR_QUAD_READ)},\n\t{},\n'
+add = ('\t{"FM25M4AA", INFO(0xF84218, 0, 32 * 1024, 512, SPI_NOR_QUAD_READ)},\n'
+       '\t{"P25Q64SL", INFO(0x856017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+       '\t{"BY25FQ64EL", INFO(0x686017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+       '\t{"HS25LQ64A", INFO(0x5e5017, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+       '\t{"XM25LU64C", INFO(0x164117, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+       '\t{"SK25LP128", INFO(0x257018, 0, 32 * 1024, 256, SPI_NOR_QUAD_READ)},\n'
+       '\t{},\n')
+assert s.count(anchor) == 1, "spi-nor 32K table anchor count %d" % s.count(anchor)
+if "HS25LQ64A" not in s:
+    s = s.replace(anchor, add, 1)
+    open(p, "w", encoding="latin-1").write(s)
+    print("patched spi-nor.c: +5 8MB NOR ids")
+else:
+    print("spi-nor.c already has ids")
+
+# 3) efuse.c: skip secure_verify for the AP kernel image path (flags all 0).
+#    zsp/m0/rootfs verify calls set their flag before calling and stay intact.
+p = os.path.join(src, "drivers/efuse/efuse.c")
+s = open(p, encoding="latin-1").read()
+anchor = "u8 secure_verify(u32 addr)\n{\n"
+if "zxfix: skip AP image verify" not in s:
+    assert s.count(anchor) == 1, "secure_verify anchor count %d" % s.count(anchor)
+    ins = (anchor +
+           "\textern int rootfs_flag, m0_flag, zsp_flag;\n"
+           "\t/* zxfix: skip AP image verify (unsigned self-built kernel) */\n"
+           "\tif (!rootfs_flag && !m0_flag && !zsp_flag)\n"
+           "\t\treturn 0;\n")
+    s = s.replace(anchor, ins, 1)
+    open(p, "w", encoding="latin-1").write(s)
+    print("patched efuse.c: secure_verify bypass for AP image")
+else:
+    print("efuse.c already patched")
+PYEOF
+
+# --- configure --------------------------------------------------------------
+cd "$SRC"
+echo "== configuring (zx297520v3_boot_config)"
+make ARCH=arm CROSS_COMPILE=$CROSS zx297520v3_boot_config > "$OUT/defconfig.log" 2>&1
+python3 - <<'PYEOF'
+p = "include/config.h"
+s = open(p, encoding="latin-1").read()
+defs = ("#define CONFIG_ZX297520V3E_UFI_MINI 1\n"
+        "#define CONFIG_ZX297520V3_UFI_MINI_32K_NOR 1\n"
+        "#define CONFIG_ZX297520V3E_NOR_FLASH 1\n"
+        "#define CONFIG_ZX297520V3E_JFFS2_COMPRESS 1\n")
+if "CONFIG_ZX297520V3E_UFI_MINI" not in s:
+    marker = "#include <configs/zx297520v3.h>"
+    assert marker in s
+    s = s.replace(marker, defs + marker, 1)
+    open(p, "w", encoding="latin-1").write(s)
+    print("patched include/config.h: UFI_MINI + 32K_NOR + NOR_FLASH + JFFS2_COMPRESS")
+else:
+    print("include/config.h already patched")
+PYEOF
+cat include/config.h > "$OUT/config.h"
+
+# make: clear stale config.tmp duplicates from previous runs
+echo "== building u-boot.bin"
+make ARCH=arm CROSS_COMPILE=$CROSS -j"$JOBS" u-boot.bin > "$OUT/build.log" 2>&1 || {
+  echo "ERROR: U-Boot build failed; tail of build.log:" >&2
+  tail -60 "$OUT/build.log" >&2
+  exit 1
+}
+ls -l u-boot.bin compressed_bin/compressed.bin compressed_bin/compressed.gz System.map
+
+# --- package flash image ----------------------------------------------------
+cp -f u-boot.bin "$OUT/u-boot.bin"
+cp -f compressed_bin/compressed.bin "$OUT/compressed.bin"
+cp -f compressed_bin/compressed.gz "$OUT/compressed.gz"
+cp -f System.map "$OUT/System.map" 2>/dev/null || true
+cp -f u-boot.map "$OUT/u-boot.map" 2>/dev/null || true
+
+python3 - "$OUT" <<'PYEOF'
+import os, struct, sys, time, zlib
+out = sys.argv[1]
+payload = open(os.path.join(out, "compressed.bin"), "rb").read()
+hdr = bytearray(struct.pack(
+    ">IIIIIII4B", 0x27051956, 0, int(time.time()), len(payload),
+    0x21ef0000, 0x21ef0000, zlib.crc32(payload) & 0xffffffff,
+    17, 2, 2, 0))
+hdr += b"ZX297520".ljust(32, b"\0")
+assert len(hdr) == 64
+struct.pack_into(">I", hdr, 4, zlib.crc32(bytes(hdr)) & 0xffffffff)
+img = bytearray(b"\0" * 384)
+img += bytes(hdr)
+img += payload
+PART = 0x28000
+if len(img) > PART:
+    raise SystemExit("ERROR: uboot image %d > partition %d" % (len(img), PART))
+img += b"\xff" * (PART - len(img))
+open(os.path.join(out, "uboot_flash.bin"), "wb").write(bytes(img))
+print("uboot_flash.bin: %d bytes (uImage size=%d, name ZX297520, load 0x21ef0000)" % (len(img), len(payload)))
+PYEOF
+
+{
+  echo "source        : $SRC_URL"
+  echo "toolchain     : $(arm-linux-gnueabi-gcc --version | head -1)"
+  echo "u-boot.bin    : $(stat -c%s "$OUT/u-boot.bin") bytes sha256=$(sha256sum "$OUT/u-boot.bin" | cut -d' ' -f1)"
+  echo "compressed.bin: $(stat -c%s "$OUT/compressed.bin") bytes sha256=$(sha256sum "$OUT/compressed.bin" | cut -d' ' -f1)"
+  echo "uboot_flash   : $(stat -c%s "$OUT/uboot_flash.bin") bytes sha256=$(sha256sum "$OUT/uboot_flash.bin" | cut -d' ' -f1)"
+  echo "System.map    : $(stat -c%s "$OUT/System.map" 2>/dev/null || echo none)"
+} > "$OUT/provenance.txt"
+cat "$OUT/provenance.txt"
