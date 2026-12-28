@@ -114,7 +114,7 @@
   - 百度百科参数：28nm LTE Cat4 基带 SoC，内置 LPDDR2，支持 Linux OS，接口含 RMII/USB 2.0/UART/I2C/SDIO 3.0 等。
   - UZ901 v1.6 资料（`Mio-sha512/uz901-v1.6`）与 CSDN 相关文章提供了分区、刷机与硬件细节，与本仓库 `docs/flash-and-rescue.md`、`docs/kernel-analysis.md` 一致。
 
-## 8. 真机调试进展（2026-12-26 ~ 12-27，dbg22 → dbg27）
+## 8. 真机调试进展（2026-12-26 ~ 12-28，dbg22 → dbg30）
 
 > 调试手段：`DEBUG_USB_CONSOLE=1` 构建调试内核（`workflow_dispatch` 输入 `debug_console=true`，
 > 产物名 `Linux-3.4.110-rt140-dbg`，gadget CDC-ACM `0525:a4a8`，`zx_bootlog` 128KB RAM 环 +
@@ -138,4 +138,14 @@
 | dbg26 | fragment 加 `CONFIG_JFFS2_COMPRESSION_OPTIONS=y`、`CONFIG_JFFS2_LZMA=y`、`CONFIG_PARTS_GUARD=y`（nvrofs mtd1 是 LZMA jffs2；`partition_guard.c` 必须编进来）；宿主 `usb_present()` 加 pyserial `list_ports` 兜底 | jffs2 报错消失、zram swap 12284k 正常；新 oops：`rc`(pid 633) 写 `/proc/sys/kernel/sysentry` → `proc_sysentry_dointvec_minmax` → `up(&sem_SysEntry)` 空指针（`__up.isra.0+0xc`，`r0=0`），因为 `kernel/sysctl.c` 里 `sem_SysEntry` 从未初始化 |
 | dbg27 | `kernel/sysctl.c`：`struct semaphore sem_SysEntry = __SEMAPHORE_INITIALIZER(sem_SysEntry, 0);`；workflow 产物 path 加 `out-kernel/System.map`（以后不再靠 dbg22 map 偏移推算符号） | **oops/panic 全消失**，138MB 抓取、环 35714B 稳定不再增长：`rc` 写 sysentry 成功，用户态脚本一路跑（zram swap 12284k、`g_read_only_partition_table` 打印 offset 0x0/0x40000、`@@@initWlan@@@`、`rwnx_mod_init` rwnx v6.4.3.0、`parse_nofast_port` iptables 规则、`cplog open`）。遗留问题：**WiFi SDIO 卡枚举不出来** —— `mmc0: host doesn't support card's voltages` / `error -22 whilst initialising SDIO card`，`mmc1` 空槽同样表现（该驱动对无卡就是 resp[0] 电压位为 0）；最后 rwnx 报 `register_driver timeout or error` |
 | dbg28 | 对比 stock 内核字符串：stock 含 `aic_mifi_en`/`aic_mifi_power_en`、不含 `aic_ufi_*` → stock 是 `CONFIG_AIC8800_MIFI_EN=y`（WiFi 芯片 EN=GPIO85、POWER_EN=GPIO130），而 fragment 里该选项未开，走的是 GPIO123/129 分支 → 芯片没上电。fragment 改为 `CONFIG_AIC8800_MIFI_EN=y` | **WiFi 全通**：`mmc0: new SDIO card at address 2cd7`（vendor 0xc8a1 / device 0xc08d，AIC8800DC，SDIO 100MHz）→ rwnx 加载 `fmacfw_patch/calib_8800dc_h_u02.bin` → `wlan0`/`wlan0-vxd` 创建 → `wlan0: AP started` + WPA key → `br0: port 1(wlan0) forwarding` → 国家码 CN；周期 `get_chip_temp degree=33..36`，环稳定无 oops |
-| dbg29 | 普通（非调试）内核 `DEBUG_USB_CONSOLE=0` + dbg28 全部修复，RAM 引导验证 stock USB gadget（android.c，0525:a4aa）能否起来 | 待验证（见 8.3） |
+| dbg29 | 普通（非调试）内核 `DEBUG_USB_CONSOLE=0` + dbg28 全部修复，RAM 引导验证 stock USB gadget（android.c，0525:a4aa）能否起来 | **失败**：bootm 后 60s+240s USB 拓扑完全不变（`1337:0042` 一直在、`seen_a4aa: false`），内核连 USB 控制器都没初始化。根因：① build-kernel.sh 把 RAM 引导必需补丁（hwlock bypass、timer ACK 限时、clocksource→ap_timer4、spi-nor 8MB id）放在 `DEBUG_USB_CONSOLE=1` 块内，普通构建没带上；② 普通内核 printk 走 console 路径，`zx29_uart_console_putc()` 对 `UART_FR_TXFF` 无界忙等，卡在 `zx_pm_context_init` 的 `pr_info` |
+| dbg30 | build-kernel.sh：6/7g 两块补丁移出 DEBUG 块无条件生效；新增 2c 块：`kernel/printk.c` `console_trylock_for_printk` 的 `lock=0`（printk 不再调 console 驱动），`zx29_uart_console_putc` TXFF 等待加 200000 次上限。commit `a2144633`（run `52096496363`，push 触发即 `debug_console=false`） | **普通内核首次真机启动成功**：`Image` 5,049,748B（sha256 `3aaba610…`）、`uImage_20448000.bin` 5,049,812B（sha256 `8a6601d5788a261f`）。`bootm` 后 1s `1337:0042` 断开（内核接管 USB）→ 8s `19d2:0548` → 11s `19d2:0581`（当前 flash 里定制 rootfs 配置的 ZTE 复合设备：RNDIS + AT/LOG 串口）稳定存在；主机拿到 `192.168.100.100/24` 网关 `192.168.100.1`，`http://192.168.100.1/index.html` 200（46KB，UZ901 管理后台），`8080 /api/state` 200（需登录；登录后 `sys` 正常：uptime 475→751s、mem 12.5M/23M、root 2.8M）。`uname -a` = `3.4.110-rt140 #2 PREEMPT RT Sun Dec 27 10:46:02 UTC 2026`（即 dbg30 构建）。遗留：SSH(22) 在连过一次后关闭，待查 |
+
+### 8.3 普通内核（debug_console=false）的 RAM 引导要点
+
+1. **RAM 引导补丁对两种构建都必须生效**：`build-kernel.sh` 的 `# 6)`（spinlock.c hwlock 忙等旁路、timex.h timer REFRESH ACK 20000 次上限、`SOURCE_CLK_PERSISTENT 0` 切 26M `ap_timer4` clocksource）与 `# 7g)`（spi-nor 补 5 个 8MB NOR id）已移到 `# 3b.` 之前，不再放在 `DEBUG_USB_CONSOLE=1` 块里。验证：Image 里可搜到 `zxfix: hwlock`、`zxfix: timer refresh`、`ap_timer4` 字符串。
+2. **printk 不能阻塞在 ttyS1 console 上**：新增 `# 2c)` 块
+   - `kernel/printk.c` 的 `console_trylock_for_printk()` 中 `int lock = !early_boot_irqs_disabled && ...` 改为 `int lock = 0;` → printk 只进 log buffer，永不调用 console 驱动（`dmesg` 仍可看）；`zx29_uart_console_putc()` 的 `UART_FR_TXFF` 忙等加 `zx_spin > 200000` 上限作为兜底。
+   - 副作用：普通内核对 1.8V 物理串口（ttyS1）没有 console 输出；用户态写 `/dev/ttyS1` 走 uart_start 不受影响。
+   - 锚点在本地源码树核对：printk.c 唯一 1 处、zx29_uart.c 唯一 1 处、spinlock.c 1 处、timex.h 3 处、`SOURCE_CLK_PERSISTENT` 1 处。注意 build.log 只含 make 输出，补丁命中与否需靠 Image 字符串或构建 step 日志确认。
+3. **真机观察方法**（`fw/work/ramboot/trace_dbg30.py`）：RAM 引导后 `bootm` 输出 "Starting kernel..."，之后靠宿主 USB 拓扑变化判断：原厂 U-Boot gadget `1337:0042` 消失 = 内核接管 USB；随后出现的 gadget 取决于 flash 里 rootfs 的配置（本机为 `19d2:0581` RNDIS 复合设备，主机网卡 `192.168.100.100/24`）。
