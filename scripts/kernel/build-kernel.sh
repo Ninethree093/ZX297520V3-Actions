@@ -1324,6 +1324,66 @@ if s != orig:
 PYEOF
 
 # ---------------------------------------------------------------------------
+# 3e. host LZMA encoder without EOS (LZMA SDK LzmaUtil built from source)
+#     pack_cpuap.py must emit LZMA_ALONE streams with the real uncompressed
+#     size and NO end-of-stream marker (see its docstring).  The SDK only
+#     ships Windows binaries, so extract the SDK C sources and compile
+#     LzmaUtil with the host gcc, pinning the props to the stock chunk
+#     settings: dict 512 KiB (d19), lc3 lp0 pb2, fb128, BT4, algo=1,
+#     writeEndMark=0, single thread.
+# ---------------------------------------------------------------------------
+LZMA_EXE="${LZMA_SDK_EXE:-}"
+if [ -z "$LZMA_EXE" ] || [ ! -x "$LZMA_EXE" ]; then
+  LZMA_EXE="$WORK/lzma-sdk/lzma"
+fi
+if [ ! -x "$LZMA_EXE" ]; then
+  echo "== building Linux LZMA SDK encoder (no-EOS LZMA_ALONE)"
+  mkdir -p "$WORK/lzma-sdk"
+  if [ ! -f "$WORK/lzma-sdk/lzma2501.7z" ]; then
+    curl -fsSL --retry 3 -o "$WORK/lzma-sdk/lzma2501.7z" https://www.7-zip.org/a/lzma2501.7z
+  fi
+  if command -v 7zz >/dev/null 2>&1; then
+    SEVENZ=$(command -v 7zz)
+  elif command -v 7z >/dev/null 2>&1; then
+    SEVENZ=$(command -v 7z)
+  else
+    if [ ! -x "$WORK/lzma-sdk/7zz" ]; then
+      curl -fsSL --retry 3 -o "$WORK/lzma-sdk/7zz.tar.xz" https://www.7-zip.org/a/7z2501-linux-x64.tar.xz
+      tar -xJf "$WORK/lzma-sdk/7zz.tar.xz" -C "$WORK/lzma-sdk"
+    fi
+    SEVENZ="$WORK/lzma-sdk/7zz"
+  fi
+  rm -rf "$WORK/lzma-sdk/sdk"
+  "$SEVENZ" x -y -o"$WORK/lzma-sdk/sdk" "$WORK/lzma-sdk/lzma2501.7z" \
+      'C/Util/Lzma/LzmaUtil.c' 'C/Util/Lzma/Precomp.h' 'C/*.c' 'C/*.h' >/dev/null
+  python3 - "$WORK/lzma-sdk/sdk/C/Util/Lzma/LzmaUtil.c" <<'PYEOF'
+import sys
+p = sys.argv[1]
+s = open(p).read()
+a = "  LzmaEncProps_Init(&props);\n  res = LzmaEnc_SetProps(enc, &props);"
+b = ("  LzmaEncProps_Init(&props);\n"
+     "  props.dictSize = (1 << 19);\n"
+     "  props.lc = 3; props.lp = 0; props.pb = 2;\n"
+     "  props.algo = 1; props.fb = 128; props.btMode = 1;\n"
+     "  props.numHashBytes = 4; props.writeEndMark = 0;\n"
+     "  props.numThreads = 1;\n"
+     "  res = LzmaEnc_SetProps(enc, &props);")
+assert a in s, "LzmaUtil.c anchor not found"
+s = s.replace(a, b, 1)
+open(p, "w").write(s)
+print("patched LzmaUtil.c: dict=512K lc3 lp0 pb2 fb128 bt4 writeEndMark=0")
+PYEOF
+  C="$WORK/lzma-sdk/sdk/C"
+  gcc -O2 -DNDEBUG -D_REENTRANT -D_FILE_OFFSET_BITS=64 -D_LARGEFILE_SOURCE \
+      -o "$LZMA_EXE" \
+      "$C/Util/Lzma/LzmaUtil.c" "$C/7zFile.c" "$C/7zStream.c" "$C/Alloc.c" \
+      "$C/CpuArch.c" "$C/LzFind.c" "$C/LzFindMt.c" "$C/LzFindOpt.c" \
+      "$C/LzmaDec.c" "$C/LzmaEnc.c" "$C/Threads.c" -lpthread
+  ls -l "$LZMA_EXE"
+fi
+export LZMA_SDK_EXE="$LZMA_EXE"
+
+# ---------------------------------------------------------------------------
 # 4. configuration
 # ---------------------------------------------------------------------------
 echo "== configuring"
@@ -1375,7 +1435,7 @@ IMG_NAME="Linux-3.4.110-rt140"
 if [ "${DEBUG_USB_CONSOLE:-0}" = "1" ]; then IMG_NAME="Linux-3.4.110-rt140-dbg"; fi
 set +e
 python3 "$HERE/pack_cpuap.py" --image "$OUT/Image" --hdr "$HERE/cpuap_hdr_384.bin" \
-        --out "$OUT" --name "$IMG_NAME" | tee "$OUT/package_stdout.txt"
+        --out "$OUT" --name "$IMG_NAME" --lzma-exe "$LZMA_SDK_EXE" | tee "$OUT/package_stdout.txt"
 rc=${PIPESTATUS[0]}
 set -e
 

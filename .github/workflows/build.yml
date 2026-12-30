@@ -12,7 +12,7 @@ on:
         default: false
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   tools:
@@ -129,6 +129,28 @@ jobs:
             out-kernel/build.log
             out-kernel/merge.log
           if-no-files-found: warn
+
+      - name: 发布构建产物到 artifacts 分支（无需 token 下载）
+        if: always()
+        continue-on-error: true
+        run: |
+          set -e
+          rm -rf /tmp/pub && mkdir -p /tmp/pub
+          for f in Image uImage System.map config provenance.txt build.log merge.log package.txt package_stdout.txt undefined.log; do
+            [ -f "out-kernel/$f" ] && cp -f "out-kernel/$f" /tmp/pub/ || true
+          done
+          cp -f out-kernel/cpuap_*.lzma /tmp/pub/ 2>/dev/null || true
+          ls -l /tmp/pub
+          cd /tmp/pub
+          git init -q
+          git checkout -q -b artifacts
+          git add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com \
+              commit -q -m "build ${GITHUB_SHA} run ${GITHUB_RUN_ID} conclusion=${JOB_STATUS:-unknown}" || true
+          git push -f "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" artifacts:artifacts
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          JOB_STATUS: ${{ job.status }}
 
   image:
     name: 组装可刷写 rootfs 镜像（需要 BASE_ROOTFS_URL 变量）
