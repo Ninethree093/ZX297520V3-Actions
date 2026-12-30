@@ -76,11 +76,22 @@ def lzma_chunk(data, lzma_exe):
         fo = os.path.join(tmp, "out.lzma")
         with open(fi, "wb") as f:
             f.write(data)
-        cmd = [lzma_exe, "e", fi, fo, "-d19", "-fb128", "-mfbt4", "-a1",
-               "-lc3", "-lp0", "-pb2"]
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        # 7z's lzma.exe takes encoder switches; the SDK LzmaUtil build (patched
+        # with hardcoded props in build-kernel.sh) accepts only "e in out".
+        cmds = [
+            [lzma_exe, "e", fi, fo, "-d19", "-fb128", "-mfbt4", "-a1",
+             "-lc3", "-lp0", "-pb2"],
+            [lzma_exe, "e", fi, fo],
+        ]
+        r = None
+        for cmd in cmds:
+            if os.path.exists(fo):
+                os.remove(fo)
+            r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+            if r.returncode == 0 and os.path.isfile(fo):
+                break
         if r.returncode != 0 or not os.path.isfile(fo):
-            raise RuntimeError("lzma.exe failed (%r): %s"
+            raise RuntimeError("lzma encoder failed (%r): %s"
                                % (r.returncode, r.stdout.decode("ascii", "replace")))
         with open(fo, "rb") as f:
             out = f.read()
