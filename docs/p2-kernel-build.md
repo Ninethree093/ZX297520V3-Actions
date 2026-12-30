@@ -3,7 +3,7 @@
 > 状态：**已编译打包 + 已在真机 RAM 引导启动成功**（2026-12-28）。
 > 从公开源码树 `zx297520v3-mainline/linux-3.4` 编出 UZ901（ZX297520V3 / 8M NOR）内核，产物大小远低于 imagefs 预算；
 > RAM 引导（不写 flash）已验证：调试版跑到原厂 rootfs + 用户态 + WiFi，普通版启动到原厂定制 rootfs 的 Web/RNDIS（第 8 节）。
-> 写入 flash（imagefs）的冷启动已实测**失败**：原厂 U-Boot 的 `secure_verify()`（SHA256 公钥哈希 + RSA-2048 签名）拒绝未签名内核，表现为白灯无 USB；已用 failsafe 刷回原始 imagefs 恢复。故自编内核仍只能走 RAM 引导（除非改 uboot 分区）。经验/踩坑见 `docs/p2-kernel-debug-lessons.md` 3.6 与第 6 节。
+> 写入 flash（imagefs）的冷启动已实测**失败**：原厂 U-Boot 的 `secure_verify()`（SHA256 公钥哈希 + RSA-2048 签名）拒绝未签名内核，表现为白灯无 USB；已用 failsafe 刷回原始 imagefs 恢复。路线 2（stage-1 流把 `guiEfuseStatus` 写成 1 跳过验签 + stub 调 stock loader 以 `kern` 名加载 dbg30）已打通到 `bootm`；此前冷启动仍白灯无 USB 的根因是自编 LZMA 块带 EOS 标记被 stock `lzma_decompress()` 判 `NOT_FINISHED`（原厂块由 SDK `LzmaEnc_MemEncode(writeEndMark=0)` 生成、无 EOS），另 dbg30 内核 `CONFIG_CMDLINE=""` 需要 stub 里 `setenv("bootargs", ...)` 补 `root=`。已改用 SDK `lzma.exe` 重新生成无 EOS 块（`pack_cpuap.py` 亦已改），待实机复验。故自编内核目前仍只能走 RAM 引导。经验/踩坑见 `docs/p2-kernel-debug-lessons.md` 3.6、3.9 与第 6 节。
 
 ## 1. 构建入口
 

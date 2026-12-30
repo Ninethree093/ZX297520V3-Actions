@@ -11,12 +11,26 @@ The whole blob is then cut into 262144-byte slices and each slice is
 compressed on its own as an LZMA_ALONE stream (dict 512 KiB, lc3 lp0 pb2),
 giving cpuap_00.lzma .. cpuap_NN.lzma - the files U-Boot's chunked loader
 ("fsload imagefs 0x... /cpuap_%02d.lzma") consumes.
+
+IMPORTANT: the stream must NOT contain the LZMA end-of-stream marker and must
+store the real uncompressed size in the 8-byte size field (same as the stock
+chunks, produced by the LZMA SDK's LzmaEnc_MemEncode(writeEndMark=0)).
+U-Boot's lzma_decompress() (drivers/misc/lzma.c) calls LzmaDecode with
+LZMA_FINISH_ANY and rejects status == LZMA_STATUS_NOT_FINISHED: when a
+liblzma stream (python `lzma`, which always writes the EOS marker) is decoded
+to exactly destlen bytes, the decoder stops at dicLimit with code != 0 ->
+NOT_FINISHED -> lzma_decompress() returns -1 -> loader returns -1 -> bootcmd
+is never set (white LED, no USB).  Therefore we compress with the SDK's
+lzma.exe (without -eos) via --lzma-exe / $LZMA_SDK_EXE / PATH.
 """
 import argparse
 import lzma
 import os
+import shutil
 import struct
+import subprocess
 import sys
+import tempfile
 import zlib
 
 CHUNK = 262144
@@ -43,21 +57,48 @@ def make_uimage(img, name, load=LOAD_ADDR, ep=ENTRY_ADDR, timestamp=0):
     return bytes(hdr)
 
 
-def lzma_chunk(data):
-    filters = [{
-        "id": lzma.FILTER_LZMA1,
-        "dict_size": DICT,
-        "lc": 3, "lp": 0, "pb": 2,
-        "mode": lzma.MODE_NORMAL,
-        "nice_len": 128,
-        "mf": lzma.MF_BT4,
-        "depth": 0,
-    }]
-    out = bytearray(lzma.compress(data, format=lzma.FORMAT_ALONE, filters=filters))
-    # liblzma writes "unknown size" (all 0xff) in the 8-byte size field;
-    # U-Boot's loader reads it as the chunk's uncompressed size.
-    out[5:13] = struct.pack("<Q", len(data))
-    return bytes(out)
+def find_lzma_exe(explicit=None):
+    cands = [explicit or "", os.environ.get("LZMA_SDK_EXE", ""),
+             shutil.which("lzma.exe") or "", shutil.which("lzma") or ""]
+    for c in cands:
+        if c and os.path.isfile(c):
+            return c
+    sys.exit("ERROR: LZMA SDK lzma.exe not found (needed for no-EOS LZMA_ALONE chunks).\n"
+             "  Get the LZMA SDK from https://www.7-zip.org/sdk.html and pass\n"
+             "  --lzma-exe <path to bin/x64/lzma.exe> or set LZMA_SDK_EXE.")
+
+
+def lzma_chunk(data, lzma_exe):
+    """LZMA_ALONE with prop 0x5d (lc3 lp0 pb2), dict 512 KiB, real size, no EOS."""
+    tmp = tempfile.mkdtemp(prefix="packcpuap_")
+    try:
+        fi = os.path.join(tmp, "in.bin")
+        fo = os.path.join(tmp, "out.lzma")
+        with open(fi, "wb") as f:
+            f.write(data)
+        cmd = [lzma_exe, "e", fi, fo, "-d19", "-fb128", "-mfbt4", "-a1",
+               "-lc3", "-lp0", "-pb2"]
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if r.returncode != 0 or not os.path.isfile(fo):
+            raise RuntimeError("lzma.exe failed (%r): %s"
+                               % (r.returncode, r.stdout.decode("ascii", "replace")))
+        with open(fo, "rb") as f:
+            out = f.read()
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    prop, dic, usz = out[0], struct.unpack_from("<I", out, 1)[0], struct.unpack_from("<Q", out, 5)[0]
+    if prop != 0x5D or dic != DICT or usz != len(data):
+        raise RuntimeError("bad lzma header: prop=%#x dict=%d usize=%d (want len %d)"
+                           % (prop, dic, usz, len(data)))
+    # sanity: decodes to data and carries no EOS marker
+    filt = [{"id": lzma.FILTER_LZMA1, "dict_size": DICT, "lc": 3, "lp": 0, "pb": 2}]
+    d = lzma.LZMADecompressor(format=lzma.FORMAT_RAW, filters=filt)
+    raw = d.decompress(out[13:], max_length=len(data) + 64)
+    if raw[:len(data)] != data:
+        raise RuntimeError("lzma roundtrip mismatch")
+    if d.eof:
+        raise RuntimeError("lzma stream has an EOS marker; stock loader would reject it")
+    return out
 
 
 def main():
@@ -67,7 +108,10 @@ def main():
     ap.add_argument("--out", required=True, help="output directory")
     ap.add_argument("--name", default="Linux-3.4.110-rt140")
     ap.add_argument("--budget", type=int, default=BUDGET_STOCK + MARGIN)
+    ap.add_argument("--lzma-exe", default=None,
+                    help="LZMA SDK lzma.exe (default: $LZMA_SDK_EXE or lzma.exe in PATH)")
     args = ap.parse_args()
+    lzma_exe = find_lzma_exe(args.lzma_exe)
 
     img = open(args.image, "rb").read()
     hdr384 = open(args.hdr, "rb").read()
@@ -87,7 +131,7 @@ def main():
     rows = []
     for i in range(0, len(stream), CHUNK):
         chunk = stream[i:i + CHUNK]
-        comp = lzma_chunk(chunk)
+        comp = lzma_chunk(chunk, lzma_exe)
         name = "cpuap_%02d.lzma" % (i // CHUNK)
         with open(os.path.join(args.out, name), "wb") as f:
             f.write(comp)

@@ -1254,6 +1254,76 @@ if [ "${BOOT_TRACE:-0}" = "1" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# 3d. watchdog: make zx_wdt_init() actually run
+#     In the mainline tree drivers/cpps_init2/cpps_init2.c is empty unless
+#     CONFIG_SINGLECORE=y and cpps_init2() is never called anyway, so
+#     zx_softwdt_init()'s cpps_init2_register(zx_wdt_init) resolves to a weak
+#     no-op stub.  The stock kernel Image contains the "cpps_init2 failed"
+#     strings, i.e. stock did run it.  Without zx_wdt_init() there is no
+#     /dev/zx_soft_wdt and no zx_wdt_thread refreshing the AP timeout, so the
+#     M0/PS watchdog resets the AP ~30-60 s after userspace comes up (dbg30
+#     cold boot: system fully boots, USB enumerates 19d2:0581 for ~20 s, then
+#     reboots in a ~76 s loop, with no zx_wdt_thread in ps and no zx_soft_wdt
+#     in /sys/class/misc).
+#     zx_wdt_get_nv() reads NV through zOss_NvItemRead(), a weak stub that
+#     returns 0 without filling the buffer; fall back to WDT_OFF instead of
+#     failing the init when the value is neither WDT_ON nor WDT_OFF.
+# ---------------------------------------------------------------------------
+python3 - "$SRC" <<'PYEOF'
+import os
+import sys
+
+src = sys.argv[1]
+p = os.path.join(src, "drivers/watchdog/zx_soft_wdt.c")
+s = open(p, encoding="latin-1", newline="").read()
+crlf = "\r\n" in s
+if crlf:
+    s = s.replace("\r\n", "\n")
+orig = s
+
+a = ('\t} else {\n'
+     '\t\tprintk(KERN_ERR"[zx soft wdt]: g_wdt_nv=%x invalid !\\n", g_wdt_nv);\n'
+     '\t\treturn -EINVAL;\n'
+     '\t}\n')
+b = ('\t} else {\n'
+     '\t\t/* no cpko/NV implementation: default to WDT_OFF and continue */\n'
+     '\t\tprintk(KERN_ERR"[zx soft wdt]: g_wdt_nv=%x invalid, default WDT_OFF\\n", g_wdt_nv);\n'
+     '\t\tg_wdt_nv = WDT_OFF;\n'
+     '\t\tzx_write_reg(WDT_NV_ADDR, WDT_OFF);\n'
+     '\t}\n')
+if a in s:
+    s = s.replace(a, b, 1)
+    print("patched zx_soft_wdt.c: tolerate missing NV (g_wdt_nv fallback)")
+else:
+    print("WARN: zx_soft_wdt.c g_wdt_nv invalid anchor not found")
+
+a2 = ('static int __init zx_softwdt_init(void)\n'
+      '{\n'
+      '\t#ifdef CONFIG_ARCH_ZX297520V3_CAP\n'
+      '\tzx_wdt_init();\n'
+      '\t#else\n'
+      '\tcpps_init2_register(zx_wdt_init);\n'
+      '\t#endif\n'
+      '\treturn 0;\n'
+      '}\n')
+b2 = ('static int __init zx_softwdt_init(void)\n'
+      '{\n'
+      '\t/* cpps_init2() is never invoked in the mainline tree: call directly */\n'
+      '\treturn zx_wdt_init();\n'
+      '}\n')
+if a2 in s:
+    s = s.replace(a2, b2, 1)
+    print("patched zx_soft_wdt.c: call zx_wdt_init() from zx_softwdt_init()")
+else:
+    print("WARN: zx_soft_wdt.c zx_softwdt_init anchor not found")
+
+if s != orig:
+    if crlf:
+        s = s.replace("\n", "\r\n")
+    open(p, "w", encoding="latin-1", newline="").write(s)
+PYEOF
+
+# ---------------------------------------------------------------------------
 # 4. configuration
 # ---------------------------------------------------------------------------
 echo "== configuring"

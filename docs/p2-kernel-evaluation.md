@@ -9,7 +9,7 @@
 > 调试版走完 initcall、挂原厂 squashfs rootfs，nvrofs/zram/WiFi AIC8800 AP 全通；
 > 普通版启动到原厂用户态（原定制 rootfs，`19d2:0581` RNDIS 复合设备，Web/8080 API 正常）。
 > 逐版记录见 `docs/p2-kernel-build.md` 第 8 节，经验与踩坑见 `docs/p2-kernel-debug-lessons.md`。
-> 写入 flash（imagefs）的冷启动已实测失败：原厂 U-Boot 的 `secure_verify()` 会校验 AP 镜像的签名（SHA256 公钥哈希 + RSA-2048），自编未签名内核无法通过（白灯无 USB），已用 failsafe 刷回原始 imagefs 恢复。所以「RAM 引导」当前是自编内核唯一的启动方式；要落盘需替换/修改 `uboot` 分区。
+> 写入 flash（imagefs）的冷启动已实测失败：原厂 U-Boot 的 `secure_verify()` 会校验 AP 镜像的签名（SHA256 公钥哈希 + RSA-2048），自编未签名内核无法通过（白灯无 USB），已用 failsafe 刷回原始 imagefs 恢复。路线 2（stage-1 流置 `guiEfuseStatus=1` 跳过验签）已绕过验签并走到 `bootm`；此前冷启动仍失败的根因是自编 LZMA 块带 EOS 标记（stock `lzma_decompress()` 判 `NOT_FINISHED`），且 dbg30 内核 `CONFIG_CMDLINE=""` 需要 stub 补 `setenv("bootargs", ...)` 加 `root=`；已改用 SDK `lzma.exe` 生成无 EOS 块，待实机复验（见 `p2-kernel-debug-lessons.md` 3.9）。在此之前「RAM 引导」仍是自编内核唯一已验证的启动方式。
 
 ---
 
