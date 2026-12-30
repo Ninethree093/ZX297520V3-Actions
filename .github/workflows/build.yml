@@ -140,6 +140,7 @@ jobs:
             [ -f "out-kernel/$f" ] && cp -f "out-kernel/$f" /tmp/pub/ || true
           done
           cp -f out-kernel/cpuap_*.lzma /tmp/pub/ 2>/dev/null || true
+          echo "status=${JOB_STATUS:-unknown} sha=${GITHUB_SHA} run=${GITHUB_RUN_ID} date=$(date -u +%FT%TZ)" > /tmp/pub/STATUS.txt
           ls -l /tmp/pub
           cd /tmp/pub
           git init -q

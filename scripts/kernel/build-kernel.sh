@@ -1356,6 +1356,8 @@ if [ ! -x "$LZMA_EXE" ]; then
   rm -rf "$WORK/lzma-sdk/sdk"
   "$SEVENZ" x -y -o"$WORK/lzma-sdk/sdk" "$WORK/lzma-sdk/lzma2501.7z" \
       'C/Util/Lzma/LzmaUtil.c' 'C/Util/Lzma/Precomp.h' 'C/*.c' 'C/*.h' >/dev/null
+  # 7zz preserves the archive's read-only attribute -> make the tree writable before patching
+  chmod -R u+w "$WORK/lzma-sdk/sdk"
   python3 - "$WORK/lzma-sdk/sdk/C/Util/Lzma/LzmaUtil.c" <<'PYEOF'
 import sys
 p = sys.argv[1]
