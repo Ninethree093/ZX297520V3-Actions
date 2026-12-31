@@ -1,0 +1,55 @@
+name: mainline-kernel
+
+# Manually triggered (also runs on push touching this workflow/script):
+# builds the zx297520v3 mainline kernel (stefandoesinger/zx297520-kernel,
+# 7.4-rc6 based) with a custom initramfs that brings up a USB configfs gadget
+# (ACM ttyGS0 + RNDIS usb0=192.168.5.1) + telnetd, so the UZ901 can be
+# RAM-booted from U-Boot (usbacm console + loady + bootz) with no UART.
+# Outputs: zImage, Image, kernel+dtb-*.bin (all board dtbs), initrd.cpio,
+# .config, System.map, sizes.txt.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "zx297520-kernel git ref (branch name or full sha)"
+        default: "dlink"
+      board:
+        description: "default board (dts basename without zx297520v3- prefix)"
+        default: "zte-k10"
+  push:
+    paths:
+      - ".github/workflows/mainline-kernel.yml"
+      - "scripts/kernel/build-mainline.sh"
+
+jobs:
+  kernel:
+    name: 构建主线内核（7.4-rc6 / UZ901 initramfs）
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装 ARM 交叉工具链与依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-arm-linux-gnueabi binutils-arm-linux-gnueabi \
+            libssl-dev libelf-dev flex bison bc cpio
+          arm-linux-gnueabi-gcc --version | head -1
+
+      - name: 构建主线内核 + initramfs
+        env:
+          KREF: ${{ inputs.ref || 'dlink' }}
+          BOARD: ${{ inputs.board || 'zte-k10' }}
+          OUT: ${{ github.workspace }}/out-mainline
+          WORK: ${{ github.workspace }}/mainline-work
+        run: bash scripts/kernel/build-mainline.sh
+
+      - name: 上传产物
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: uz901-mainline-kernel
+          path: out-mainline/
+          if-no-files-found: error
