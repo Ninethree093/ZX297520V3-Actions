@@ -116,6 +116,15 @@ CONFIG_CPU_IDLE_GOV_MENU=y
 CONFIG_CACHE_L2X0=y
 CONFIG_CACHE_PL310=y
 
+# Stock rootfs user space is mixed ARM/Thumb-2: uClibc 0.9.33.2 contains
+# Thumb-2 functions (e.g. the select/read syscall wrappers around libc+0xe058)
+# while dropbear and its signal handlers are ARM code.  With CONFIG_ARM_THUMB=n
+# the kernel strips HWCAP_THUMB and setup_return() in arch/arm/kernel/signal.c
+# keeps PSR_T_BIT from the interrupted context, so an ARM signal handler
+# entered while the task was inside a Thumb libc function runs in Thumb state
+# -> SIGSEGV/SIGILL (observed: dropbear listener dies with rc=139 on SIGCHLD).
+CONFIG_ARM_THUMB=y
+
 # --- networking core -------------------------------------------------------
 CONFIG_PACKET=y
 CONFIG_UNIX=y
