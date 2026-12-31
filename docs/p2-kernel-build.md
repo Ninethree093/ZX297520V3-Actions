@@ -4,6 +4,11 @@
 > 从公开源码树 `zx297520v3-mainline/linux-3.4` 编出 UZ901（ZX297520V3 / 8M NOR）内核，产物大小远低于 imagefs 预算；
 > RAM 引导（不写 flash）已验证：调试版跑到原厂 rootfs + 用户态 + WiFi，普通版启动到原厂定制 rootfs 的 Web/RNDIS（第 8 节）。
 > 写入 flash（imagefs）的冷启动已实测**失败**：原厂 U-Boot 的 `secure_verify()`（SHA256 公钥哈希 + RSA-2048 签名）拒绝未签名内核，表现为白灯无 USB；已用 failsafe 刷回原始 imagefs 恢复。路线 2（stage-1 流把 `guiEfuseStatus` 写成 1 跳过验签 + stub 调 stock loader 以 `kern` 名加载 dbg30）已打通到 `bootm`；此前冷启动仍白灯无 USB 的根因是自编 LZMA 块带 EOS 标记被 stock `lzma_decompress()` 判 `NOT_FINISHED`（原厂块由 SDK `LzmaEnc_MemEncode(writeEndMark=0)` 生成、无 EOS），另 dbg30 内核 `CONFIG_CMDLINE=""` 需要 stub 里 `setenv("bootargs", ...)` 补 `root=`。已改用 SDK `lzma.exe` 重新生成无 EOS 块（`pack_cpuap.py` 亦已改），待实机复验。故自编内核目前仍只能走 RAM 引导。经验/踩坑见 `docs/p2-kernel-debug-lessons.md` 3.6、3.9 与第 6 节。
+>
+> **2026-12-31 更新（路线 2 冷启动已打通）**：改用 SDK `lzma.exe` 无 EOS 块后，`bypass/`（stage-1 + 20 块）写入 imagefs 并冷启动成功：
+> dbg31 首次冷启动进系统并修好 ~76s 看门狗复位（`zx_softwdt_init()` 直接 `return zx_wdt_init()`）；dbg32 修好 SSH（`CONFIG_ARM_THUMB=y`，见 `p2-kernel-debug-lessons.md` 3.10）后干净冷启动，
+> SSH 连续 12/12 连接、长会话、4 路并发、8 分钟 24/24 全部通过。因此“写 flash 失败”的旧结论作废；当前设备 imagefs 即 dbg32 bypass 包。
+> 注意：自编内核缺原厂闭源 `cpko`（4G/AT 不可用）与 UFI LED 驱动（`/sys/class/leds` 不存在）；日常保留 4G/AT 建议用原厂内核 + 定制 rootfs（切换方法见 `docs/flash-and-rescue.md` 第 8 节）。
 
 ## 1. 构建入口
 
@@ -121,6 +126,7 @@
 > 产物名 `Linux-3.4.110-rt140-dbg`，gadget CDC-ACM `0525:a4a8`，`zx_bootlog` 128KB RAM 环 +
 > 回放线程把每条 printk 经 USB 送出）；宿主 `ramboot_test.py --debug-log FILE` 抓日志。
 > 全程只走 RAM 引导（`u-boot_state.bin` bootm 到 `0x20448000`），不写 flash。
+> （dbg31/dbg32 起改走路线 2 写 imagefs 冷启动，见上「2026-12-31 更新」与 `docs/flash-and-rescue.md` 第 8 节。）
 
 ### 8.1 硬件更正
 
@@ -141,6 +147,8 @@
 | dbg28 | 对比 stock 内核字符串：stock 含 `aic_mifi_en`/`aic_mifi_power_en`、不含 `aic_ufi_*` → stock 是 `CONFIG_AIC8800_MIFI_EN=y`（WiFi 芯片 EN=GPIO85、POWER_EN=GPIO130），而 fragment 里该选项未开，走的是 GPIO123/129 分支 → 芯片没上电。fragment 改为 `CONFIG_AIC8800_MIFI_EN=y` | **WiFi 全通**：`mmc0: new SDIO card at address 2cd7`（vendor 0xc8a1 / device 0xc08d，AIC8800DC，SDIO 100MHz）→ rwnx 加载 `fmacfw_patch/calib_8800dc_h_u02.bin` → `wlan0`/`wlan0-vxd` 创建 → `wlan0: AP started` + WPA key → `br0: port 1(wlan0) forwarding` → 国家码 CN；周期 `get_chip_temp degree=33..36`，环稳定无 oops |
 | dbg29 | 普通（非调试）内核 `DEBUG_USB_CONSOLE=0` + dbg28 全部修复，RAM 引导验证 stock USB gadget（android.c，0525:a4aa）能否起来 | **失败**：bootm 后 60s+240s USB 拓扑完全不变（`1337:0042` 一直在、`seen_a4aa: false`），内核连 USB 控制器都没初始化。根因：① build-kernel.sh 把 RAM 引导必需补丁（hwlock bypass、timer ACK 限时、clocksource→ap_timer4、spi-nor 8MB id）放在 `DEBUG_USB_CONSOLE=1` 块内，普通构建没带上；② 普通内核 printk 走 console 路径，`zx29_uart_console_putc()` 对 `UART_FR_TXFF` 无界忙等，卡在 `zx_pm_context_init` 的 `pr_info` |
 | dbg30 | build-kernel.sh：6/7g 两块补丁移出 DEBUG 块无条件生效；新增 2c 块：`kernel/printk.c` `console_trylock_for_printk` 的 `lock=0`（printk 不再调 console 驱动），`zx29_uart_console_putc` TXFF 等待加 200000 次上限。commit `a2144633`（run `52096496363`，push 触发即 `debug_console=false`） | **普通内核首次真机启动成功**：`Image` 5,049,748B（sha256 `3aaba610…`）、`uImage_20448000.bin` 5,049,812B（sha256 `8a6601d5788a261f`）。`bootm` 后 1s `1337:0042` 断开（内核接管 USB）→ 8s `19d2:0548` → 11s `19d2:0581`（当前 flash 里定制 rootfs 配置的 ZTE 复合设备：RNDIS + AT/LOG 串口）稳定存在；主机拿到 `192.168.100.100/24` 网关 `192.168.100.1`，`http://192.168.100.1/index.html` 200（46KB，UZ901 管理后台），`8080 /api/state` 200（需登录；登录后 `sys` 正常：uptime 475→751s、mem 12.5M/23M、root 2.8M）。`uname -a` = `3.4.110-rt140 #2 PREEMPT RT Sun Dec 27 10:46:02 UTC 2026`（即 dbg30 构建）。遗留：SSH(22) 在连过一次后关闭，待查 |
+| dbg31 | 修复 ~76s 看门狗复位：`drivers/watchdog/zx_soft_wdt.c` 的 `zx_softwdt_init()` 改为直接 `return zx_wdt_init()`，`g_wdt_nv` 非法时回落 `WDT_OFF`（commit `eb40ee3`，run `52659287258`） | 路线 2 冷启动**首次进系统**：`[zx_wdt_thread]` 运行、连续在线 >20 分钟不再复位；WiFi/Web/8080/SSH 正常。遗留：SSH 22 端口连一次后 dropbear 监听进程崩溃（`rc=139`），随后端口 LISTEN 但超时 |
+| dbg32 | `uz901_8m.fragment` 加 `CONFIG_ARM_THUMB=y`：stock rootfs 的 uClibc 0.9.33.2 含 Thumb-2 代码，而 `CONFIG_ARM_THUMB=n` 时 `arch/arm/kernel/signal.c: setup_return()` 不清 PSR_T_BIT，dropbear 的 ARM 信号处理器以 Thumb 状态执行垃圾指令 → SIGSEGV/SIGILL（根因见 `p2-kernel-debug-lessons.md` 3.10）。commit `d9db7f3`，run `52888434396`，Image sha256 `08bcc023...` | 干净冷启动（无测试残留）：SSH 12/12 连接、20s 长会话、4 路并发、8 分钟 24/24 全通过，监听 PID 恒定、无 core；`zx_wdt_thread` 在。遗留：`/sys/class/leds` 缺失（UFI LED 驱动 `CONFIG_LEDS_ZX297520UFI` 源文件不在公开树、Makefile 被注释） |
 
 ### 8.3 普通内核（debug_console=false）的 RAM 引导要点
 

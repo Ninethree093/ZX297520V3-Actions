@@ -9,7 +9,7 @@
 > 调试版走完 initcall、挂原厂 squashfs rootfs，nvrofs/zram/WiFi AIC8800 AP 全通；
 > 普通版启动到原厂用户态（原定制 rootfs，`19d2:0581` RNDIS 复合设备，Web/8080 API 正常）。
 > 逐版记录见 `docs/p2-kernel-build.md` 第 8 节，经验与踩坑见 `docs/p2-kernel-debug-lessons.md`。
-> 写入 flash（imagefs）的冷启动已实测失败：原厂 U-Boot 的 `secure_verify()` 会校验 AP 镜像的签名（SHA256 公钥哈希 + RSA-2048），自编未签名内核无法通过（白灯无 USB），已用 failsafe 刷回原始 imagefs 恢复。路线 2（stage-1 流置 `guiEfuseStatus=1` 跳过验签）已绕过验签并走到 `bootm`；此前冷启动仍失败的根因是自编 LZMA 块带 EOS 标记（stock `lzma_decompress()` 判 `NOT_FINISHED`），且 dbg30 内核 `CONFIG_CMDLINE=""` 需要 stub 补 `setenv("bootargs", ...)` 加 `root=`；已改用 SDK `lzma.exe` 生成无 EOS 块，待实机复验（见 `p2-kernel-debug-lessons.md` 3.9）。在此之前「RAM 引导」仍是自编内核唯一已验证的启动方式。
+> **2026-12-31 更新（路线 2 冷启动成功）**：无 EOS LZMA 块 + bypass stub 已使自编内核经 stock U-Boot 冷启动成功（dbg31 修看门狗、dbg32 修 SSH `CONFIG_ARM_THUMB=y`，见 `p2-kernel-debug-lessons.md` 3.9/3.10 与 `p2-kernel-build.md` 第 8 节）。但真机核对发现自编内核相对原厂缺两块闭源件：① `cpko`（静态链接在原厂 Image 中，4G/AT/语音/NV/PS 休眠不可用）；② UFI LED 驱动（`CONFIG_LEDS_ZX297520UFI` 源文件不在公开树、Makefile 被注释，`/sys/class/leds` 不存在）。因此：**日常保留 4G/AT 与 LED 应使用原厂内核 + 定制 rootfs；自编内核作为研究/实验资产，可按需通过 SSH 换块切换（见 `docs/flash-and-rescue.md` 第 8 节）；保留 4G/AT 的前提下想让自编内核也支持 4G 的路径评估见本文第 5 节**。
 
 ---
 
@@ -94,3 +94,22 @@ Step 0 已确认本机内核（3.4.110-rt140）是**全内建、无 MODULES** �
 - **是否落盘（写 imagefs）**：写 imagefs 后若新内核起不来，只能靠 BootROM 短接 + failsafe/编程器恢复（见 `docs/p2-kernel-debug-lessons.md` 第 6 节）；在验证好回滚路径前不要动 imagefs。
 - **观察**：关注 `zx297520v3-mainline` 是否放出 297520v3/8M 的 defconfig、UZ901 板级文件或 `cpko` 替代方案；若出现，P2 的门槛会大幅下降。
 - **触发条件**：只有在明确需要“内核级透明代理/可加载模块/新的文件系统”且愿意承担半砖恢复成本时，再写 flash。
+
+---
+
+## 5. 2026-12-31：保留 4G/AT 的路线评估（供决策）
+
+现状约束：
+- 原厂内核 `CONFIG_MODULES=n`、无 KALLSYMS/IKCONFIG；原厂 `cpko`（小区选择/SIM/鉴权/数据网络接口/AT/语音/NV/PS 休眠）是**静态链接进原厂 Image** 的闭源 blob（原厂 Image 里能搜到 `zCatAgt`/`zOss_NvItem`/`zpsi` 等字符串；公开树只有 `drivers/cpko/cpko_main.c` 这个 `obj-m` 外壳，没有 blob 源文件/二进制）。公开树构建时 49 个 modem/cpko 符号走 `cpko_stub.c` 的 `__weak` 桩（返回 0）。
+- 原厂 UFI LED 驱动 `CONFIG_LEDS_ZX297520UFI`（`zx297520_led.o`/`led_sn3216.o`）在公开树 `drivers/leds/Makefile` 被注释、源码缺失；`zx297520v3-ufi-devices.c` 里 `&leds_device` 被注释 → 自编内核无 `/sys/class/leds`。
+- imagefs 4,224KB，装不下两套内核（原厂 2.99MB + 自编 1.9MB > 4.2MB）。
+
+| 方案 | 做法 | 保留 4G/AT | 成本/风险 | 结论 |
+|---|---|---|---|---|
+| **A. 原厂内核 + 定制 rootfs**（推荐） | 把 `imagefs_backup/` 的原厂 23 块 `cpuap_*.lzma` 上传回 imagefs（删掉 `kern_*`/`cpuap_00.lzma`），冷启动；定制 rootfs 三文件哈希与厂商一致，`verify_app` 通过 | ✅（与原厂完全一致） | 10 分钟、可回滚（`imagefs_backup_orig.bin` + `zx_rescue.py`） | **日常使用选它**；用户态工具（uz901/Web/8080/SSH/去广告/QoS/zram）全部保留，LED 也回来 |
+| B. 原厂内核 + 二进制小补丁 | 在原厂 Image 上做少量定点二进制修补（如去 `verify_app`、改某处逻辑），按原厂分块格式重打包上传 | ✅ | 每次改动都要反汇编定位；只适合少量明确改动 | 有明确内核级小需求时再做 |
+| C. 把 cpko 移植/逆向进自编内核 | 从原厂 Image 切出 cpko 代码+数据并重定位到自编内核布局；或重写 cpko | ❌ 极难 | 无符号/无重定位信息、静态链接、5.79MB 二进制里剥离 + 完整二进制重链接；重写 = 重做 LTE 控制面 | **不建议**；投入以月计、成功率低 |
+| D. 主线内核 + 社区 LTE | 等 `zx297520v3-mainline` 的 srsUE 重写 / 用户态 cpko 模拟 | 暂不可用 | 社区尚未完成；8MB NOR/32MB RAM 也更紧 | 持续观察，不作为近期依赖 |
+| E. 双内核按需切换 | 两套块只存本地，需要时 SSH 上传替换（30 秒级），冷启动生效 | 用原厂时 ✅ | 无额外风险；同一时刻只能一套 | 作为 A 的附带能力保留 |
+
+建议：**先做 A 恢复 4G/AT（同时 LED 恢复），自编内核（dbg32）作为实验资产保留在 `fw/work/ramboot/bypass/` 与 `kernel_dbg32/`，需要时按 E 切回**。若未来确需内核级功能，优先评估 B（原厂二进制小补丁）或等 D（社区主线 4G）。

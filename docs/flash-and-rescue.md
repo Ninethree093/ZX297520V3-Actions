@@ -340,3 +340,29 @@ dmesg | head                      # 或 cat /proc/version
 - 刷 rootfs 也**不会**动 imagefs（内核/基带）与 uboot/zloader。
 - 短接时只碰 `BOOT` 与 `1.8V` 两个焊盘，别短到旁边元件；UART 是 1.8V TTL，不能用 5V 串口直连。
 - 操作前把 `full_flash_8M.bin` 多存几份（本地 + 网盘）。
+
+---
+
+## 8. 当前 imagefs 的 bypass 状态与内核切换（2026-12-31）
+
+**现状**：设备 imagefs 已不是原厂内核分块，而是路线 2 的 bypass 包：
+- `cpuap_00.lzma`（428B，stage-1：写 `guiEfuseStatus=1` 跳过 `secure_verify` + stub 调 stock loader 加载 `kern_*` + `setenv bootargs`）；
+- `kern_00..19.lzma`（自编 dbg32 内核，`CONFIG_ARM_THUMB=y`）；
+- 其余 `cpuphy_*.lzma`/`evb_cpurpm.img`/`nvr*`/`fotaflag` 未动。
+- 本地对应：`fw/work/ramboot/bypass/`（dbg32）、`bypass_dbg31/`（dbg31）、`imagefs_backup/`（原厂 23 块 `cpuap_00..22.lzma`，2,991,239B）、`imagefs_backup_orig.bin`（原厂 imagefs 整分区 4,325,376B）。
+
+### 8.1 切回原厂内核（恢复 4G/AT/LED，无需短接）
+
+1. 设备 SSH 可连（当前 dbg32 下 22 端口稳定）。
+2. `mount -o remount,rw /mnt/imagefs`；删除 `/mnt/imagefs/cpuap_*.lzma` 与 `/mnt/imagefs/kern_*.lzma`（jffs2 余量：删后约 3,097KB ≥ 原厂 2,991KB）；上传 `imagefs_backup/cpuap_00..22.lzma`（21 个 kern 块 ~1.9MB，逐文件 `cat >` 或 SFTP 均可，完成后 `md5sum` 校验）；`sync`。
+3. 冷启动（拔插 USB）→ stock U-Boot 用原厂签名内核正常启动（`secure_verify` 通过）。
+4. 原厂内核启动时做 `verify_app` 三文件校验（`/bin/busybox`、`/etc/rc`、`/sbin/zte_ufi` 的 SHA256 必须与厂商一致，否则 ~29s 复位）。当前定制 rootfs 三文件与 `fw/rootfs/` 一致（md5 相同），实测可通过；以后改 rootfs 务必保持这三文件不变。
+5. 若 SSH 不可用或写坏：短接 `BOOT+1.8V` 进 DL → `python scripts/zx_rescue.py flash fw/work/ramboot/imagefs_backup_orig.bin --part imagefs --yes`（整分区恢复原厂 imagefs）。
+
+### 8.2 再切回自编内核（实验用）
+
+同上反向：删原厂 `cpuap_*.lzma` → 上传 `bypass/cpuap_00.lzma` 与 `kern_00..19.lzma` → `sync` → 冷启动。两套块不能同时在 imagefs（4.2MB 装不下 2.99+1.9MB），同一时刻只能一套。
+
+### 8.3 自编内核（dbg32）相对原厂的已知缺失
+
+`cpko`（4G/AT/语音/NV/PS 休眠）、UFI LED 驱动（`/sys/class/leds` 缺失，`uz901 led/status` 的 LED 栏为空）、`verify_app`、`ddrnet`、`zx234290-regulator`；WiFi/USB gadget/Web/8080/SSH/zram/工具页正常。
