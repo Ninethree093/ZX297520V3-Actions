@@ -140,6 +140,20 @@
 - **次要问题（真实存在，已一并修掉）**：原厂内核 Image 内置 `CONFIG_CMDLINE="root=/dev/mtdblock4 rootfstype=squashfs"`（stock 内核流 offset `0x510520` 的字符串 + 256B `default_command_line` 缓冲证实），所以 stock `add_partition_to_bootargs()`（`0x21e07564`）只拼 `console=ttyS1,921600 no_console_suspend mtdparts=spi-nor-dt:32k@0x0(zloader),224k@0x8000(nvrofs),160k@0x40000(uboot),4224k@0x68000(imagefs),3168k@0x488000(rootfs),384k@0x7a0000(userdata) boot_reason=N system=normal`（**无 `root=`**）；dbg30 内核 `CONFIG_CMDLINE=""` → 即使加载成功也会 `VFS: Cannot open root device` panic → 白灯、无 USB（`19d2:0581` 由 rootfs 的用户态/模块拉起）。RAM 引导（dbg30）能进系统，是因为 `build-uboot.sh` 的默认 env 里手写了 `root=/dev/mtdblock4 rootfstype=squashfs`。因此 stub 在 `fs_load("kern")` 后、`run_command("bootm")` 前仍保留 `setenv("bootargs", <RAM 引导同款完整串>)`（`root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600 no_console_suspend mtdparts=spi-nor-dt:... boot_reason=0 system=normal`）。新 stage-1：stub 372B，流 820B，覆盖 `0x21e22cb0..0x21e22fe3`（多覆盖了 `gGpioInfoTable` 的 `nand_wp`/`nand_data0..4` 表项，SPI-NOR 板不用，无害）。
 - 待实机验证：恢复原厂 imagefs → 进 stock 系统 → `apply_bypass.py apply`（新无 EOS 块）→ 冷启动，观察 `19d2:0581`。
 
+### 3.10 自编内核下 SSH（dropbear）连一次就崩：CONFIG_ARM_THUMB=n 与 Thumb-2 用户态（2026-12-31）
+
+- **现象**：dbg31 冷启动后 22 端口 dropbear 在客户端连接/会话结束时监听进程消失；`/etc_rw/.dbx2.exit` 记录全是 `rc=139`（SIGSEGV）。会话子进程仍能服务本次会话，退出后无人 accept；端口仍 LISTEN（子进程继承 fd）但新连接超时。此前误判为“开机 ~20s 后必死”，实为等待脚本一连上就触发。
+- **取证手段**：
+  - dropbear 自己把 core 限成 0（vaddr `0x2bbd8` 处 `bl setrlimit64(RLIMIT_CORE,{0,0})`，文件偏移 `0xbbd8` 的 `98 24 00 eb` 改成 `mov r0,r0`=`00 00 a0 e1` 得到 `dropbear_nocore`）。
+  - rc.local 里 `echo /tmp/core.%p > /proc/sys/kernel/core_pattern`，`ulimit -c 512`，以 `-F` + `while true` 重拉循环起副本（改名 `/tmp/dbx3 -p 3334`）。每次连接产生两个 core：监听父 217088B（SIGSEGV，pc=`0x2e030`，cpsr=`0x40000030`）与会话子 311296B（SIGILL，pc=`0x2ace0`，cpsr=`0x30`）。
+  - 解析 `NT_PRSTATUS`：ARM `elf_prstatus` 在 32 位下 `pr_reg` 偏移 72，`uregs[0..15]=r0..pc`、`uregs[16]=cpsr`；sigframe 魔数 `0x5ac3c35a` 位于 sp（handler 入口 sp=&sigframe，还没压栈）。
+  - 注意 busybox **没有 `dd` applet**，`dmesg` 也没有；ARM 3.4 内核没有 `/proc/sys/debug/exception-trace`，用户态段错误不进 printk，只能靠 core。
+- **根因**：两个 core 的 cpsr 都带 T 位，lr 都是 `libc+0xbc70`（`mov r7,#0x77; svc 0` = sigreturn restorer），sigframe 里保存的被中断上下文 `pc=libc+0xe07e`（T=1）→ 信号到达时进程正在 libc 的 **Thumb-2** 代码里（`libc+0xe058` 起是 `push.w/cbnz/mov.w`，`movs r7,#0x8e; svc 0` 是 `select` 包装）。而 `arch/arm/configs/zx297510ufi_defconfig` 写死 `# CONFIG_ARM_THUMB is not set`：`arch/arm/kernel/signal.c: setup_return()` 的 `#ifdef CONFIG_ARM_THUMB` 分支不执行，信号投递时**不清/不设 PSR_T_BIT**，直接继承被中断上下文的 T=1；dropbear 的信号处理器（SIGCHLD 等）是 ARM 代码 → 以 Thumb 状态执行垃圾指令 → SIGSEGV/SIGILL。`CONFIG_ARM_THUMB=n` 同时还会剥掉 `HWCAP_THUMB`（`setup.c`）。
+- **修复**：`scripts/kernel/uz901_8m.fragment` 增加 `CONFIG_ARM_THUMB=y`（commit `d9db7f3`，Actions run `52888434396`，Image sha256 `08bcc023...`，产物目录 `kernel_dbg32`）。`mk_bypass.py`（`BYPASS_KDIR=kernel_dbg32`）生成 21 块后写入 imagefs。
+- **刷写注意**：`apply_bypass.py` 在会崩的 SSH 上会因「一个连接开多个 channel」在 prep（已删旧块）之后断开，导致 imagefs 暂时没有任何 kern 块。补救：rc.local 的 3333 重拉循环上**每个文件一个连接**（`upload_3333.py`：`cat > /mnt/imagefs/<name>` + stdin 发送 + `md5sum` 校验 21/21）成功写入；同时把 `core_pattern` 改为 `/dev/null` 防 tmpfs 被 core 填满。
+- **验证**（`verify_dbg32.log` / `final_check*.log`）：`uname -a` = `3.4.110-rt140 #2 PREEMPT RT Thu Dec 31 02:46:22 UTC 2026 armv7l`；连续 12 次连接/断开全部成功且监听 PID 827 始终不变；20s 长会话期间与结束后再连 5 次全部成功；4 路并发成功；`.dbx2.exit` 0 行；`/tmp` 无 core。删除测试用 `/etc_rw/rc.local` 后再做 8/8 连接 + 15s 会话验证通过。
+- **设备清理**：删除 `/etc_rw/rc.local`、`.dbx2.exit`、`/etc_rw/uz901/dnsmasq.d/30-user.conf`、`/tmp/dbx*`、`/tmp/core*`，并 `kill -9` 掉 rc.local 起的 `/tmp/dbx2` 循环与采样器（`10-adblock.conf` 是正常配置，保留）。
+
 ## 4. 复现与工具清单
 
 | 工具/文件 | 用途 |
@@ -173,7 +187,7 @@
    - 流程：先 `apply_imagefs.py check`（只读确认挂载与现有文件）→ `backup`（把原 23 块下载到本地留底）→ `apply`（remount rw、上传新块、删多余块、回读校验）。
    - **风险**：内核位于 imagefs，如果新内核无法启动，系统无法自行回滚；恢复路径只能是 BootROM 短接 + uboot_failsafe / 编程器（现有 `zx_rescue.py` 的 failsafe 流程只封装了 mtd4 写入，mtd3(imagefs) 的写入方式需先验证），或拆 flash 用编程器写回整片备份。因此**在写入前必须确认设备已能稳定进入 BootROM 下载模式**，并准备好整片 `backup_8M.bin`。
    - 备选：先把根分区/内核放在可回滚的介质或保留原厂内核对 SSH 等做用户态增强，不急于动 imagefs。
-2. **SSH 问题**：RAM 引导自编内核后，SSH 首次连接成功、随后端口 refused，Web/8080/53 仍正常。需要在设备上查 `dropbear`/`inetd`/`wb-boot.sh` 进程与防火墙（`iptables -L -n`、`netstat -lntp`、`dmesg`）确认是否因我们的内核缺某项配置或自定义 rootfs 的启动脚本被改写。调试内核（`0525:a4a8`）与普通内核（`19d2:0581`）都应复测。
+2. **SSH 问题（已解决，2026-12-31）**：根因是 `CONFIG_ARM_THUMB=n` 与 Thumb-2 用户态（uClibc）不兼容导致 dropbear 信号处理器以 Thumb 状态执行而崩（详见 3.10）；fragment 加 `CONFIG_ARM_THUMB=y` 后 dbg32 上 SSH 连续连接/长会话/并发均稳定。
 3. **4G/AT**：公开源码树缺原厂闭源 `cpko`（`cpko_stub.c` 49 个 weak 桩）；若要求 LTE 可用，参考 OpenWrt 社区路线（主线内核 + 自实现协议逻辑/SRS 或原厂 blob shim，见 `p2-kernel-build.md` 7.1），不属于当前 vendor 3.4 内核修补的目标。
 4. **WiFi 实机接入**：dbg28 已证明 SDIO 固件加载、AP 启动、WPA key 下发与 br0 转发；还需做一次真实 STA 接入 + 上网吞吐/稳定性验证（以及 hostapd/dnsmasq 配置与 4G WAN 上行的联动）。
 5. **调试补丁与普通补丁分离**：保持「RAM 引导必需修复无条件生效、调试专用（bootlog/gadget/park/initcall 追踪）只在 `DEBUG_USB_CONSOLE=1`」的原则，避免 dbg29 的回归。
