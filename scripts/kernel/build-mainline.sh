@@ -42,7 +42,14 @@ git -C "$SRC" log -1 --format='commit %H %cs %s' | tee "$OUT/source.txt"
 echo "== building initramfs"
 rm -rf "$WORK/initrd"
 mkdir -p "$WORK/initrd"
-( cd "$WORK/initrd" && cpio -idmu --no-absolute-filenames < "$SRC/simple-initrd.cpio" >/dev/null 2>&1 )
+# NOTE: the cpio contains char device nodes (dev/null, dev/tty...) which a
+# non-root runner cannot mknod -> cpio exits 2 after extracting everything
+# else.  Ignore that exit code and check busybox is there; devtmpfs provides
+# /dev at boot anyway.
+( cd "$WORK/initrd" && cpio -idmu --no-absolute-filenames < "$SRC/simple-initrd.cpio" >/dev/null 2>&1 || true )
+ls -l "$WORK/initrd/bin/busybox" >/dev/null
+rm -rf "$WORK/initrd/dev"
+mkdir -p "$WORK/initrd/dev"
 cat > "$WORK/initrd/etc/init.d/rcS" <<'EOF'
 #!/bin/sh
 export PATH=/bin:/sbin:/usr/bin:/usr/sbin
