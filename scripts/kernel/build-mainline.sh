@@ -38,6 +38,23 @@ fi
 SRC="$WORK/src"
 git -C "$SRC" log -1 --format='commit %H %cs %s' | tee "$OUT/source.txt"
 
+# ---- 0) board DTS overlay --------------------------------------------------
+# Our own board DTS files live in this repo (scripts/kernel/dts) and are copied
+# into the kernel tree on every build; the kernel repo itself stays untouched.
+OVERLAY="${OVERLAY:-$(cd "$(dirname "$0")" && pwd)/dts}"
+if [ -d "$OVERLAY" ]; then
+  echo "== overlaying board DTS from $OVERLAY"
+  for f in "$OVERLAY"/*.dts; do
+    [ -e "$f" ] || continue
+    b=$(basename "$f")
+    n="${b%.dts}"
+    cp -f "$f" "$SRC/arch/arm/boot/dts/zte/$b"
+    grep -q "$n.dtb" "$SRC/arch/arm/boot/dts/zte/Makefile" || \
+      echo "dtb-\$(CONFIG_SOC_ZX297520V3) += $n.dtb" >> "$SRC/arch/arm/boot/dts/zte/Makefile"
+    echo "   + $b"
+  done
+fi
+
 # ---- 1) custom initramfs --------------------------------------------------
 echo "== building initramfs"
 rm -rf "$WORK/initrd"

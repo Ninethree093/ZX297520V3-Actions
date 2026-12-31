@@ -1,0 +1,235 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * ZTE UZ901 - ZX297520V3 based USB LTE dongle / portable WiFi
+ *
+ *  - Cortex-A53 r0p4 (single core), 32 MiB RAM
+ *  - 8 MiB SPI NOR (Zida ZD25LQ64A) on the QSPI controller
+ *  - AIC8800DW SDIO WiFi on mmc0
+ *  - zx234290 PMIC on i2c0 @0x12
+ *  - no Ethernet PHY, no SD card slot (mmc1 unused)
+ *  - USB gadget only (dwc2 peripheral)
+ *
+ * Pin/GPIO numbers are taken from the stock 3.4 kernel running on the device,
+ * see docs/uz901-hardware-dossier.md in the ZX297520V3-Actions repo.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/input/input.h>
+
+#include "zx297520v3.dtsi"
+
+/ {
+	model = "ZTE UZ901";
+	compatible = "zte,uz901", "zte,zx297520v3";
+
+	memory@20000000 {
+		device_type = "memory";
+		reg = <0x20000000 0x02000000>;
+	};
+
+	/* Stock kernel: zx29_keypad_int on GPIO 52 (kpd_reset), 1 key. */
+	keys {
+		compatible = "gpio-keys";
+		pinctrl-0 = <&key_reset_pins>;
+		pinctrl-names = "default";
+
+		key-reset {
+			label = "reset";
+			gpios = <&gpio3 4 GPIO_ACTIVE_LOW>; /* 48 + 4 = 52 */
+			linux,code = <KEY_RESTART>;
+		};
+	};
+
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-0 = <&led_pins>;
+		pinctrl-names = "default";
+
+		led-wifi {
+			label = "zx29:white:wifi";
+			color = <LED_COLOR_ID_WHITE>;
+			gpios = <&gpio7 11 GPIO_ACTIVE_HIGH>; /* 112 + 11 = 123 */
+			default-state = "keep";
+		};
+
+		led-modem-red {
+			label = "zx29:red:modem";
+			color = <LED_COLOR_ID_RED>;
+			gpios = <&gpio7 12 GPIO_ACTIVE_HIGH>; /* 112 + 12 = 124 */
+			default-state = "keep";
+		};
+
+		led-modem-green {
+			label = "zx29:green:modem";
+			color = <LED_COLOR_ID_GREEN>;
+			gpios = <&gpio7 13 GPIO_ACTIVE_HIGH>; /* 112 + 13 = 125 */
+			default-state = "keep";
+		};
+
+		/* Stock kernel exposes these two as LEDs as well */
+		led-sim-switch {
+			label = "zx29:sim_switch_a_ctrl";
+			gpios = <&gpio7 15 GPIO_ACTIVE_HIGH>; /* 112 + 15 = 127 */
+			default-state = "keep";
+		};
+
+		led-sim-hotswap {
+			label = "zx29:sim_hotswap";
+			gpios = <&gpio2 8 GPIO_ACTIVE_HIGH>; /* 32 + 8 = 40 */
+			default-state = "keep";
+		};
+	};
+
+	/* AIC8800DW power: aic_mifi_en (GPIO 85) and aic_mifi_power_en (GPIO 130) */
+	wifi_en: regulator-wifi-en {
+		compatible = "regulator-fixed";
+		regulator-name = "wifi-en";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio5 5 GPIO_ACTIVE_HIGH>; /* 80 + 5 = 85 */
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+		pinctrl-0 = <&wifi_en_pins>;
+		pinctrl-names = "default";
+	};
+
+	wifi_power_en: regulator-wifi-power-en {
+		compatible = "regulator-fixed";
+		regulator-name = "wifi-power-en";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio8 2 GPIO_ACTIVE_HIGH>; /* 128 + 2 = 130 */
+		enable-active-high;
+		regulator-boot-on;
+		regulator-always-on;
+	};
+};
+
+&toppin {
+	key_reset_pins: key-reset-pins {
+		gpio-pins {
+			pinmux = <ZX297520V3_PIN_052_GPIO>;
+			bias-pull-up;
+		};
+	};
+
+	led_pins: led-pins {
+		led-pins {
+			pinmux = <ZX297520V3_PIN_040_GPIO>,
+				 <ZX297520V3_PIN_123_GPIO>,
+				 <ZX297520V3_PIN_124_GPIO>,
+				 <ZX297520V3_PIN_125_GPIO>,
+				 <ZX297520V3_PIN_127_GPIO>;
+			bias-disable;
+		};
+	};
+
+	wifi_en_pins: wifi-en-pins {
+		gpio-pins {
+			pinmux = <ZX297520V3_PIN_085_GPIO>,
+				 <ZX297520V3_PIN_130_GPIO>;
+			bias-disable;
+		};
+	};
+
+	uart1_top_pins: uart1-top-pins {
+		uart1-top-rxtx-pins {
+			pinmux = <ZX297520V3_PIN_033_UART1_RXD>,
+				 <ZX297520V3_PIN_034_UART1_TXD>;
+			bias-pull-up;
+		};
+	};
+};
+
+&pdpin {
+	uart1_pd_pins: uart1-pd-pins {
+		uart1-pd-rxtx-pins {
+			pinmux = <ZX297520V3_PIN_033_UART1_RXD>,
+				 <ZX297520V3_PIN_034_UART1_TXD>;
+		};
+	};
+};
+
+&uart1 {
+	pinctrl-0 = <&uart1_top_pins>, <&uart1_pd_pins>;
+	pinctrl-names = "default";
+
+	status = "okay";
+};
+
+&mmc0 {
+	/* SDIO WiFi: AIC8800DW (SDIO ID C8A1:C08D) */
+	vmmc-supply = <&wifi_en>;
+
+	status = "okay";
+};
+
+&mmc1 {
+	/* no SD slot on this board */
+	status = "disabled";
+};
+
+&ethernet {
+	/* no Ethernet PHY on this dongle */
+	status = "disabled";
+};
+
+&nand {
+	/* UZ901 has SPI NOR (ZD25LQ64A), not SPI NAND */
+	status = "disabled";
+};
+
+&qspi {
+	status = "okay";
+
+	flash@0 {
+		compatible = "jedec,spi-nor";
+		reg = <0>;
+		#address-cells = <1>;
+		#size-cells = <1>;
+		spi-max-frequency = <50000000>;
+		spi-tx-bus-width = <1>;
+		spi-rx-bus-width = <1>;
+
+		partitions {
+			compatible = "fixed-partitions";
+			#address-cells = <1>;
+			#size-cells = <1>;
+
+			partition@0 {
+				label = "zloader";
+				reg = <0x00000000 0x00008000>; /* 32 KiB */
+				read-only;
+			};
+
+			partition@8000 {
+				label = "nvrofs";
+				reg = <0x00008000 0x00038000>; /* 224 KiB */
+			};
+
+			partition@40000 {
+				label = "uboot";
+				reg = <0x00040000 0x00028000>; /* 160 KiB */
+				read-only;
+			};
+
+			partition@68000 {
+				label = "imagefs";
+				reg = <0x00068000 0x00420000>; /* 4224 KiB */
+			};
+
+			partition@488000 {
+				label = "rootfs";
+				reg = <0x00488000 0x00318000>; /* 3168 KiB */
+			};
+
+			partition@7a0000 {
+				label = "userdata";
+				reg = <0x007a0000 0x00060000>; /* 384 KiB */
+			};
+		};
+	};
+};
