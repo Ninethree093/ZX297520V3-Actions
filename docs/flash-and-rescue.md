@@ -359,6 +359,10 @@ dmesg | head                      # 或 cat /proc/version
 4. 原厂内核启动时做 `verify_app` 三文件校验（`/bin/busybox`、`/etc/rc`、`/sbin/zte_ufi` 的 SHA256 必须与厂商一致，否则 ~29s 复位）。当前定制 rootfs 三文件与 `fw/rootfs/` 一致（md5 相同），实测可通过；以后改 rootfs 务必保持这三文件不变。
 5. 若 SSH 不可用或写坏：短接 `BOOT+1.8V` 进 DL → `python scripts/zx_rescue.py flash fw/work/ramboot/imagefs_backup_orig.bin --part imagefs --yes`（整分区恢复原厂 imagefs）。
 
+**执行记录（2026-12-31 12:45–12:48，已完成）**：`scripts/kernel/switch_stock.py` 上传 23 块原厂 `cpuap_00..22.lzma`（2,991,239B，设备端 md5 23/23 通过）→ `reboot` 后冷启动进入原厂内核：`uname` = `3.4.110-rt140 #2 PREEMPT RT Fri Mar 28 07:42:52 Asia 2025`；`/sys/class/leds` 5 路恢复（wifi_led/modem_g_led/modem_r_led/sim_hotswap/sim_switch_a_ctrl）；`zte_ufi`/`goahead`/`hostapd`/`udhcpd`/`dnsmasq`/`dropbear` 均在，`/dev/at_ps`/`/dev/cpnv`/`/dev/rpm0` 在；`uz901 status` 基带为 `Limited Service/无信号/数据未连接`（与 `docs/uz901-toolbox.md` 早先原厂基线快照一致，非回归）。同批在原厂内核下采集的 UZ901 硬件档案见 `docs/uz901-hardware-dossier.md`（脚本 `scripts/kernel/collect_hw.py` + `verify_stock.py`）。
+
+> 备注：切回前过夜监测 `mon_overnight.py` 在 11:50–12:14 前 8 次采样正常（uptime 2329→3231s，MemFree ~4164 kB，dropbear PID 827 稳定），12:14:40 起设备从 USB 消失（非看门狗重启，重新上电后 uptime 归零）；原因未定位，dbg32 长稳留待后续复查。
+
 ### 8.2 再切回自编内核（实验用）
 
 同上反向：删原厂 `cpuap_*.lzma` → 上传 `bypass/cpuap_00.lzma` 与 `kern_00..19.lzma` → `sync` → 冷启动。两套块不能同时在 imagefs（4.2MB 装不下 2.99+1.9MB），同一时刻只能一套。
