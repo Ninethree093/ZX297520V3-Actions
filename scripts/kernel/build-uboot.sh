@@ -291,18 +291,24 @@ open(p, "w", encoding="utf-8", newline="").write(s)
 # driver can never get back to legacy routing: no timer IRQ reaches the CPU and
 # the kernel hangs in calibrate_delay() right after local_irq_enable().  The
 # stock loader never touches the GIC at all, so skip the setup.
-p = os.path.join(src, "board/zx/zx297520v3/zx297520v3.c")
-s = open(p, "r", encoding="utf-8").read()
-old = "\tzx_gic_secure_setup();\n"
-new = ("\t/* zx297520v3: keep BootROM GIC/SCR state for the vendor 3.4 kernel"
-       " (see build-uboot.sh 3e) */\n"
-       "\t/* zx_gic_secure_setup(); */\n")
-if "keep BootROM GIC/SCR state" not in s and old in s:
-    s = s.replace(old, new, 1)
-    open(p, "w", encoding="utf-8", newline="").write(s)
-    print("patched board: zx_gic_secure_setup() skipped for vendor kernel")
+# For the MAINLINE (7.x, GICv3) kernel the opposite is needed: leave
+# zx_gic_secure_setup() active (GIC_SETUP=1), otherwise the kernel's head.S
+# fallback hack has to redo the EL3/GICv3 setup itself.
+if os.environ.get("GIC_SETUP") == "1":
+    print("GIC_SETUP=1: keeping zx_gic_secure_setup() for the mainline kernel")
 else:
-    print("WARN: zx_gic_secure_setup call not found or already patched")
+    p = os.path.join(src, "board/zx/zx297520v3/zx297520v3.c")
+    s = open(p, "r", encoding="utf-8").read()
+    old = "\tzx_gic_secure_setup();\n"
+    new = ("\t/* zx297520v3: keep BootROM GIC/SCR state for the vendor 3.4 kernel"
+           " (see build-uboot.sh 3e) */\n"
+           "\t/* zx_gic_secure_setup(); */\n")
+    if "keep BootROM GIC/SCR state" not in s and old in s:
+        s = s.replace(old, new, 1)
+        open(p, "w", encoding="utf-8", newline="").write(s)
+        print("patched board: zx_gic_secure_setup() skipped for vendor kernel")
+    else:
+        print("WARN: zx_gic_secure_setup call not found or already patched")
 
 # 4) default env -----------------------------------------------------------
 bootargs = ("root=/dev/mtdblock4 rootfstype=squashfs console=ttyS1,921600 "

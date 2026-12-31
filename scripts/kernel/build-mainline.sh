@@ -83,6 +83,16 @@ echo "=== zx29 mainline initramfs ==="
 cat /proc/version
 cat /proc/cmdline
 
+# --- LED heartbeat (UZ901 has no usable UART) --------------------------------
+# All registered gpio-leds are toggled together: on the UZ901 the real LEDs
+# are GPIO 123/124/125/127, which are covered by both the k10 and the uz901
+# DTS.  3 slow blinks = init reached, 5 fast blinks = USB gadget is bound.
+LEDS=$(ls /sys/class/leds/*/brightness 2>/dev/null)
+led_all() { for l in $LEDS; do echo "$1" > "$l" 2>/dev/null; done; }
+if [ -n "$LEDS" ]; then
+  for i in 1 2 3; do led_all 1; sleep 0.3; led_all 0; sleep 0.3; done
+fi
+
 # configfs gadget: ACM (ttyGS0) + RNDIS (usb0)
 /bin/mount -t configfs none /sys/kernel/config 2>/dev/null
 G=/sys/kernel/config/usb_gadget/g1
@@ -124,6 +134,9 @@ if [ -c /dev/ttyGS0 ]; then
   echo "shell on /dev/ttyGS0 started"
 fi
 echo "gadget ready: usb0=192.168.5.1 (telnet) + ttyGS0 (shell)"
+if [ -n "$LEDS" ]; then
+  for i in 1 2 3 4 5; do led_all 1; sleep 0.12; led_all 0; sleep 0.12; done
+fi
 
 while true; do sleep 3600; done
 EOF

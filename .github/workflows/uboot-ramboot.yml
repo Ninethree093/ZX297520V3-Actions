@@ -2,11 +2,19 @@ name: uboot-ramboot
 
 # Manually triggered: builds a UZ901-safe mainline U-Boot (32MB RAM,
 # TEXT_BASE 0x21DF0000, USB ACM console + loady, ATAG boot) used as the
-# stage2 for RAM-booting the self-built vendor 3.4 kernel without touching
-# flash.  See scripts/kernel/build-uboot.sh and docs/p2-kernel-build.md.
+# stage2 for RAM-booting either the self-built vendor 3.4 kernel (default,
+# gic_setup=0: zx_gic_secure_setup() skipped) or the mainline 7.x kernel
+# (gic_setup=1: zx_gic_secure_setup() kept -> GICD_CTLR=ARE_NS|DS at jump).
+# See scripts/kernel/build-uboot.sh and docs/p2-kernel-build.md.
 
 on:
   workflow_dispatch:
+    inputs:
+      gic_setup:
+        description: "1 = keep zx_gic_secure_setup() for mainline GICv3 kernels, 0 = vendor 3.4 kernel"
+        type: choice
+        options: ["0", "1"]
+        default: "0"
 
 jobs:
   uboot:
@@ -25,12 +33,13 @@ jobs:
         env:
           OUT: ${{ github.workspace }}/out-uboot
           WORK: ${{ github.workspace }}/uboot-work
+          GIC_SETUP: ${{ inputs.gic_setup }}
         run: bash scripts/kernel/build-uboot.sh
 
       - name: 上传产物
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: uz901-uboot-ramboot
+          name: uz901-uboot-ramboot-gic${{ inputs.gic_setup }}
           path: out-uboot/
           if-no-files-found: error
