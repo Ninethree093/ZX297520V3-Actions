@@ -55,6 +55,129 @@ if [ -d "$OVERLAY" ]; then
   done
 fi
 
+# ---- 0b) early boot LED stage markers (UZ901 has no usable UART) ----------
+# Three LEDs (GPIO 123/124/125 = gpio7 bits 11/12/13) encode the boot stage in
+# binary, steady state, so a hang can be located with nothing but the eyes:
+#   wifi   (0x0800) = 1  decompressor entered
+#   red    (0x1000) = 2  appended DTB found / ATAGs processed
+#   w+red  (0x1800) = 3  decompressed, about to enter the kernel
+#   green  (0x2000) = 4  kernel head.S passed the GIC/EL3 section (MMU still off)
+#   w+grn  (0x2800) = 5  setup_arch: early_ioremap up
+#   r+grn  (0x3000) = 6  mm_core_init done (about to run init)
+#   all    (0x3800) = 7  initramfs running (set by rcS)
+echo "== patching LED stage markers"
+python3 - "$SRC" <<'PYEOF'
+import os, sys
+src = sys.argv[1]
+
+MACRO = r'''
+/* zx297520v3 debug: encode a boot stage on GPIO 123/124/125 (no UART).
+ * Uses only r3 and r12.  GPIO mux = 0 (aon 0x13c010[13:8], top 0x13c02c[6:4],
+ * pd 0x1303028[9:8]); gpio7 dirout 0x13d1c0, set 0x13d1d8, clr 0x13d1dc. */
+.macro zx_led_stage, val
+	ldr	r3, =0x13c010
+	ldr	r12, [r3]
+	bic	r12, r12, #0x3f00
+	str	r12, [r3]
+	ldr	r3, =0x13c02c
+	ldr	r12, [r3]
+	bic	r12, r12, #0x70
+	str	r12, [r3]
+	ldr	r3, =0x1303028
+	ldr	r12, [r3]
+	bic	r12, r12, #0x300
+	str	r12, [r3]
+	ldr	r3, =0x13d1c0
+	ldrh	r12, [r3]
+	orr	r12, r12, #0x3800
+	strh	r12, [r3]
+	ldr	r3, =0x13d1dc
+	ldr	r12, =0x3800
+	strh	r12, [r3]
+	ldr	r12, =(\val)
+	ldr	r3, =0x13d1d8
+	strh	r12, [r3]
+.endm
+'''
+
+def sub_once(path, old, new, tag):
+    s = open(path, encoding="utf-8").read()
+    if new in s:
+        print("   already:", tag)
+        return
+    if old not in s:
+        raise SystemExit("ERROR: anchor missing for %s" % tag)
+    s = s.replace(old, new, 1)
+    open(path, "w", encoding="utf-8", newline="").write(s)
+    print("   patched:", tag)
+
+# --- decompressor: stages 1 (entry), 2 (DTB ok), 3 (decompressed) ---
+p = os.path.join(src, "arch/arm/boot/compressed/head.S")
+sub_once(p, '\t\t.section ".start", "ax"\n', MACRO + '\t\t.section ".start", "ax"\n', "compressed macro")
+sub_once(p, '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n',
+         '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n\t\tzx_led_stage 0x0800\n', "compressed stage 1")
+sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x1000\n', "compressed stage 2")
+sub_once(p, '\t\tbl\tcache_off\n', '\t\tbl\tcache_off\n\t\tzx_led_stage 0x1800\n', "compressed stage 3")
+
+# --- kernel head.S: stage 4 right after the EL3/GIC section (MMU off) ---
+p = os.path.join(src, "arch/arm/kernel/head.S")
+sub_once(p, '\t__HEAD\nENTRY(stext)\n', MACRO + '\t__HEAD\nENTRY(stext)\n', "kernel head macro")
+sub_once(p, 'skip_zx_hack:\n', 'skip_zx_hack:\n\tzx_led_stage 0x2000\n', "kernel stage 4")
+
+# --- setup_arch: stage 5 (early_ioremap available) ---
+p = os.path.join(src, "arch/arm/kernel/setup.c")
+sub_once(p, '#include <linux/efi.h>\n', '#include <linux/efi.h>\n#include <linux/io.h>\n', "setup.c io.h")
+STAGE5 = r'''
+	/* zx_led_stage(5): setup_arch reached, early_ioremap usable */
+	{
+		void __iomem *zx_gpio = early_ioremap(0x13d000, 0x1000);
+		void __iomem *zx_top = early_ioremap(0x13c000, 0x1000);
+		void __iomem *zx_pd = early_ioremap(0x1303000, 0x1000);
+		u32 v;
+		if (zx_top) {
+			v = readl(zx_top + 0x10); writel(v & ~0x3f00u, zx_top + 0x10);
+			v = readl(zx_top + 0x2c); writel(v & ~0x70u, zx_top + 0x2c);
+		}
+		if (zx_pd) {
+			v = readl(zx_pd + 0x28); writel(v & ~0x300u, zx_pd + 0x28);
+		}
+		if (zx_gpio) {
+			u16 w = readw(zx_gpio + 0x1c0);
+			writew(w | 0x3800, zx_gpio + 0x1c0);
+			writew(0x3800, zx_gpio + 0x1dc);
+			writew(0x2800, zx_gpio + 0x1d8);
+		}
+	}
+'''
+sub_once(p, '\tearly_ioremap_init();\n', '\tearly_ioremap_init();\n' + STAGE5, "setup.c stage 5")
+
+# --- start_kernel: stage 6 (after mm_core_init, ioremap usable) ---
+p = os.path.join(src, "init/main.c")
+STAGE6 = r'''
+	/* zx_led_stage(6): mm_core_init done */
+	{
+		void __iomem *zx_gpio = ioremap(0x13d000, 0x1000);
+		void __iomem *zx_top = ioremap(0x13c000, 0x1000);
+		void __iomem *zx_pd = ioremap(0x1303000, 0x1000);
+		u32 v;
+		if (zx_top) {
+			v = readl(zx_top + 0x10); writel(v & ~0x3f00u, zx_top + 0x10);
+			v = readl(zx_top + 0x2c); writel(v & ~0x70u, zx_top + 0x2c);
+		}
+		if (zx_pd) {
+			v = readl(zx_pd + 0x28); writel(v & ~0x300u, zx_pd + 0x28);
+		}
+		if (zx_gpio) {
+			u16 w = readw(zx_gpio + 0x1c0);
+			writew(w | 0x3800, zx_gpio + 0x1c0);
+			writew(0x3800, zx_gpio + 0x1dc);
+			writew(0x3000, zx_gpio + 0x1d8);
+		}
+	}
+'''
+sub_once(p, '\tmm_core_init();\n', '\tmm_core_init();\n' + STAGE6, "main.c stage 6")
+PYEOF
+
 # ---- 1) custom initramfs --------------------------------------------------
 echo "== building initramfs"
 rm -rf "$WORK/initrd"
@@ -90,6 +213,8 @@ cat /proc/cmdline
 LEDS=$(ls /sys/class/leds/*/brightness 2>/dev/null)
 led_all() { for l in $LEDS; do echo "$1" > "$l" 2>/dev/null; done; }
 if [ -n "$LEDS" ]; then
+  # stage 7: all LEDs steady on for 0.6s = initramfs reached
+  led_all 1; sleep 0.6; led_all 0
   for i in 1 2 3; do led_all 1; sleep 0.3; led_all 0; sleep 0.3; done
 fi
 
@@ -136,6 +261,8 @@ fi
 echo "gadget ready: usb0=192.168.5.1 (telnet) + ttyGS0 (shell)"
 if [ -n "$LEDS" ]; then
   for i in 1 2 3 4 5; do led_all 1; sleep 0.12; led_all 0; sleep 0.12; done
+  # leave all LEDs on: initramfs finished (gadget bound or attempted)
+  led_all 1
 fi
 
 while true; do sleep 3600; done
@@ -188,9 +315,10 @@ done
   ls -l "$OUT/Image" "$OUT/zImage" "$OUT/initrd.cpio"
   echo "--- kernel+dtb sizes ---"
   ls -l "$OUT"/kernel+dtb-*.bin
-  echo "--- decompressed Image fits below 0x21000000? (0x20008000 + Image <= 0x21000000) ---"
+  echo "--- decompressed Image at zreladdr 0x20508000 (TEXT_OFFSET 0x508000) ---"
   sz=$(stat -c%s "$OUT/Image")
-  echo "Image=$sz end=$(printf '0x%x' $((0x20008000 + sz))) limit=0x21000000"
+  echo "Image=$sz start=0x20508000 end=$(printf '0x%x' $((0x20508000 + sz))) (RAM ends 0x22000000, U-Boot 0x21DF0000)"
+  echo "zspram no-map = 0x20000000-0x20440000, appended DTB is at 0x20008000+zImage"
 } | tee "$OUT/sizes.txt"
 
 if [ -n "${BOARD:-}" ] && [ -f "$OUT/kernel+dtb-zx297520v3-${BOARD}.bin" ]; then
