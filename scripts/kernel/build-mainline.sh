@@ -59,14 +59,18 @@ fi
 # Three RGB LEDs (GPIO 123/124/125 = gpio7 bits 11/12/13, vendor names
 # wifi_led / modem_r_led / modem_g_led; all three on = white) encode the boot
 # stage, steady state, so a hang can be located with nothing but the eyes:
-#   none      (0x0000) = R  __vet_atags returned
-#   blue      (0x0800) = B  after safe_svcmode_maskall
-#   red       (0x1000) = C1 __lookup_processor_type OK (r5 != 0)
-#   blue+red  (0x1800) = C2 __lookup_processor_type FAILED -> __error_p loop
-#   green     (0x2000) = A  kernel head.S passed the GIC/EL3 section
+#   none      (0x0000) = R  __vet_atags returned (lookup ok)
+#   blue      (0x0800) = B  after safe_svcmode_maskall / F2: mrc MIDR read 0
+#   red       (0x1000) = F3: lookup failed, MIDR non-zero, arch bits != 0xf
+#   blue+red  (0x1800) = F4: lookup failed, MIDR arch bits 0xf, != 0x410fd034
+#   green     (0x2000) = A  after GIC/EL3 section / F1: lookup failed AND the
+#                             table entry at adr_l __proc_info_begin is not
+#                             0x410fc050/0xff0ffff0 (bad read or bad image)
 #   blue+grn  (0x2800) = D0 r2 (atags/dtb) outside 0x20000000..0x21ffffff
 #   red+grn   (0x3000) = D1 r2 in RAM but [r2] is not a DTB magic
-#   all       (0x3800) = D2 r2 in RAM and [r2] == OF_DT_MAGIC
+#   all       (0x3800) = D2 r2 ok + DTB magic (transient) /
+#                         F5: lookup failed although table read ok and MIDR
+#                             == 0x410fd034 (loop anomaly)
 # (decompressor markers 0x0800/0x1000/0x1800 flash by in microseconds)
 # head.S maps phys 0x01300000..0x013fffff (pinctrl + GPIO) at 0xffa00000
 # (1 MB device section in the FDT_FIXED_BASE gap) so that C code can call
@@ -174,16 +178,46 @@ p = os.path.join(src, "arch/arm/kernel/head.S")
 sub_once(p, '\t__HEAD\nENTRY(stext)\n', MACRO + '\t__HEAD\nENTRY(stext)\n', "kernel head macro")
 sub_once(p, 'skip_zx_hack:\n', 'skip_zx_hack:\n\tzx_led_stage 0x2000\n', "stage A skip_zx_hack")
 sub_once(p, '\tsafe_svcmode_maskall r9\n', '\tsafe_svcmode_maskall r9\n\tzx_led_stage 0x0800\n', "stage B svc mode")
-# C1/C2: did __lookup_processor_type() find an entry?
+# F1..F5: __lookup_processor_type returned 0 -> probe the table read and the
+# runtime MIDR (r9) and hang with a colour; non-zero falls through to D.
 sub_once(p, '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n',
          '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n'
          '\tcmp\tr5, #0\n'
-         '\tbeq\t.Lzx_lookup_fail\n'
+         '\tbne\t.Lzx_lookup_ok\n'
+         '\tadr_l\tr3, __proc_info_begin\n'
+         '\tldr\tr4, [r3]\n'
+         '\tldr\tr12, =0x410fc050\n'
+         '\tcmp\tr4, r12\n'
+         '\tbne\t.Lzx_f1\n'
+         '\tldr\tr4, [r3, #4]\n'
+         '\tldr\tr12, =0xff0ffff0\n'
+         '\tcmp\tr4, r12\n'
+         '\tbne\t.Lzx_f1\n'
+         '\tldr\tr12, =0x410fd034\n'
+         '\tcmp\tr9, r12\n'
+         '\tbeq\t.Lzx_f5\n'
+         '\tcmp\tr9, #0\n'
+         '\tbeq\t.Lzx_f2\n'
+         '\tand\tr12, r9, #0x000f0000\n'
+         '\tcmp\tr12, #0x000f0000\n'
+         '\tbeq\t.Lzx_f4\n'
+         '\tb\t.Lzx_f3\n'
+         '.Lzx_f1:\n'
+         '\tzx_led_stage 0x2000\n'
+         '\tb\t.\n'
+         '.Lzx_f2:\n'
+         '\tzx_led_stage 0x0800\n'
+         '\tb\t.\n'
+         '.Lzx_f3:\n'
          '\tzx_led_stage 0x1000\n'
-         '\tb\t.Lzx_lookup_done\n'
-         '.Lzx_lookup_fail:\n'
+         '\tb\t.\n'
+         '.Lzx_f4:\n'
          '\tzx_led_stage 0x1800\n'
-         '.Lzx_lookup_done:\n', "stage C1/C2 lookup ok/fail")
+         '\tb\t.\n'
+         '.Lzx_f5:\n'
+         '\tzx_led_stage 0x3800\n'
+         '\tb\t.\n'
+         '.Lzx_lookup_ok:\n', "stage F1..F5 lookup failure probe")
 # D0/D1/D2: sanity of r2 (atags/dtb pointer) before __vet_atags touches it,
 # then R once __vet_atags returned.
 sub_once(p, '\tbl\t__vet_atags\n',
