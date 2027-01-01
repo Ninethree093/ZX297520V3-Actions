@@ -56,16 +56,18 @@ if [ -d "$OVERLAY" ]; then
 fi
 
 # ---- 0b) early boot LED stage markers (UZ901 has no usable UART) ----------
-# Three LEDs (GPIO 123/124/125 = gpio7 bits 11/12/13) encode the boot stage in
-# binary, steady state, so a hang can be located with nothing but the eyes:
-#   wifi   (0x0800) = 1  decompressor entered
-#   red    (0x1000) = 2  appended DTB found
-#   w+red  (0x1800) = 3  decompressed, about to enter the kernel
-#   green  (0x2000) = 4  kernel head.S passed the GIC/EL3 section (MMU off)
-#   none   (0x0000) = -  head.S __create_page_tables done (still MMU off)
-#   w+grn  (0x2800) = 5  start_kernel() entered (MMU on, C world)
-#   r+grn  (0x3000) = 6  setup_machine_fdt() matched a machine descriptor
-#   all    (0x3800) = 7  setup_arch reached early_ioremap_init (also rcS)
+# Three RGB LEDs (GPIO 123/124/125 = gpio7 bits 11/12/13, vendor names
+# wifi_led / modem_r_led / modem_g_led; all three on = white) encode the boot
+# stage, steady state, so a hang can be located with nothing but the eyes:
+#   none      (0x0000) = F  __create_page_tables returned (still MMU off)
+#   blue      (0x0800) = B  after safe_svcmode_maskall
+#   red       (0x1000) = C  after __lookup_processor_type
+#   blue+red  (0x1800) = D  after __vet_atags
+#   green     (0x2000) = A  kernel head.S passed the GIC/EL3 section
+#   blue+grn  (0x2800) = E  after __fixup_pv_table
+#   red+grn   (0x3000) = G  start_kernel() entered (MMU on, C world)
+#   all       (0x3800) = H  setup_machine_fdt() matched a machine descriptor
+# (decompressor markers 0x0800/0x1000/0x1800 flash by in microseconds)
 # head.S maps phys 0x01300000..0x013fffff (pinctrl + GPIO) at 0xffa00000
 # (1 MB device section in the FDT_FIXED_BASE gap) so that C code can call
 # zx_led_stage() before any driver or ioremap is available.
@@ -167,10 +169,16 @@ sub_once(p, '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n',
 sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x1000\n', "compressed stage 2")
 sub_once(p, '\t\tbl\tcache_off\n', '\t\tbl\tcache_off\n\t\tzx_led_stage 0x1800\n', "compressed stage 3")
 
-# --- kernel head.S: stage 4, GPIO page mapping, stage 0 ---
+# --- kernel head.S: stages A..F + GPIO page mapping ---
 p = os.path.join(src, "arch/arm/kernel/head.S")
 sub_once(p, '\t__HEAD\nENTRY(stext)\n', MACRO + '\t__HEAD\nENTRY(stext)\n', "kernel head macro")
-sub_once(p, 'skip_zx_hack:\n', 'skip_zx_hack:\n\tzx_led_stage 0x2000\n', "kernel stage 4")
+sub_once(p, 'skip_zx_hack:\n', 'skip_zx_hack:\n\tzx_led_stage 0x2000\n', "stage A skip_zx_hack")
+sub_once(p, '\tsafe_svcmode_maskall r9\n', '\tsafe_svcmode_maskall r9\n\tzx_led_stage 0x0800\n', "stage B svc mode")
+sub_once(p, '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n',
+         '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n\tzx_led_stage 0x1000\n', "stage C lookup")
+sub_once(p, '\tbl\t__vet_atags\n', '\tbl\t__vet_atags\n\tzx_led_stage 0x1800\n', "stage D vet_atags")
+sub_once(p, '\tbl\t__fixup_pv_table\n', '\tbl\t__fixup_pv_table\n\tzx_led_stage 0x2800\n', "stage E fixup_pv")
+sub_once(p, '\tbl\t__create_page_tables\n', '\tbl\t__create_page_tables\n\tzx_led_stage 0x0000\n', "stage F create_pg")
 FDT_ANCHOR = ('\tstrne\tr6, [r3], #1 << PMD_ENTRY_ORDER\n'
               '\taddne\tr6, r6, #1 << SECTION_SHIFT\n'
               '\tstrne\tr6, [r3]\n')
@@ -183,8 +191,6 @@ MAP = FDT_ANCHOR + (
     '\tadd\tr0, r4, r0, lsr #(SECTION_SHIFT - PMD_ENTRY_ORDER)\n'
     '\tstr\tr3, [r0]\n')
 sub_once(p, FDT_ANCHOR, MAP, "kernel head gpio mapping")
-sub_once(p, '\tbl\t__create_page_tables\n',
-         '\tbl\t__create_page_tables\n\tzx_led_stage 0x0000\n', "kernel stage 0")
 
 # --- C helper + Makefile ---
 helper = os.path.join(src, "arch/arm/mach-zte/zx-dbg-led.c")
@@ -195,21 +201,19 @@ sub_once(p, 'obj-$(CONFIG_SOC_ZX297520V3) += zx297520v3.o\n',
          'obj-$(CONFIG_SOC_ZX297520V3) += zx297520v3.o\nobj-$(CONFIG_SOC_ZX297520V3) += zx-dbg-led.o\n',
          "mach-zte Makefile")
 
-# --- setup_arch: stage 6 (mdesc found) and stage 7 (early_ioremap_init) ---
+# --- setup_arch: stage H (mdesc found) ---
 p = os.path.join(src, "arch/arm/kernel/setup.c")
 sub_once(p, '#include <linux/efi.h>\n',
          '#include <linux/efi.h>\nextern void zx_led_stage(unsigned int bits);\n', "setup.c extern")
 sub_once(p, '\t\t\tmemblock_reserve(__atags_pointer,\n\t\t\t\t\t fdt_totalsize(atags_vaddr));\n\t}\n\tif (!mdesc)\n',
-         '\t\t\tmemblock_reserve(__atags_pointer,\n\t\t\t\t\t fdt_totalsize(atags_vaddr));\n\t}\n\tif (mdesc)\n\t\tzx_led_stage(6);\n\tif (!mdesc)\n',
-         "setup.c stage 6")
-sub_once(p, '\tearly_ioremap_init();\n',
-         '\tearly_ioremap_init();\n\tzx_led_stage(7);\n', "setup.c stage 7")
+         '\t\t\tmemblock_reserve(__atags_pointer,\n\t\t\t\t\t fdt_totalsize(atags_vaddr));\n\t}\n\tif (mdesc)\n\t\tzx_led_stage(0x3800);\n\tif (!mdesc)\n',
+         "stage H mdesc")
 
-# --- start_kernel: stage 5 ---
+# --- start_kernel: stage G ---
 p = os.path.join(src, "init/main.c")
 sub_once(p, '#include <linux/io.h>\n',
          '#include <linux/io.h>\nextern void zx_led_stage(unsigned int bits);\n', "main.c extern")
-sub_once(p, '\tchar *after_dashes;\n', '\tchar *after_dashes;\n\n\tzx_led_stage(5);\n', "main.c stage 5")
+sub_once(p, '\tchar *after_dashes;\n', '\tchar *after_dashes;\n\n\tzx_led_stage(0x3000);\n', "stage G start_kernel")
 PYEOF
 
 # ---- 1) custom initramfs --------------------------------------------------
