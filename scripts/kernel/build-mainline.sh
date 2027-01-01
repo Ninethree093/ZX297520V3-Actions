@@ -217,12 +217,17 @@ sub_once(p, '\t\tbl\tcache_clean_flush\n\t\tbl\tcache_off\n',
 #   B(0x0800) = [0x20518000] (image+0x100000)        == 0xe3530000
 #   G(0x2000) = [0x20c53000] (image+0x84b000 rodata) == 0x74696e69
 #   R(0x1000) = [0x20f831f0] (image+0xa7b1f0 table)  == 0x410fc050
-# all three match -> keep going (flush, cache_off, enter kernel); otherwise
-# show the bits and hang.  Stuck inside decompress_kernel -> purple (stage 2).
+# all three match -> return and keep going (flush, cache_off, enter kernel);
+# otherwise show the bits and hang.  Stuck inside decompress_kernel -> purple.
+# The probe body lives after __enter_kernel (before reloc_code_end) so that it
+# does not push .Linflated_image_size_offset out of ADR range of restart.
 sub_once(p, '\t\tbl\tdecompress_kernel\n\n\t\tget_inflated_image_size\tr1, r2, r3\n',
          '\t\tbl\tdecompress_kernel\n'
+         '\t\tbl\t.Lzx_jprobe\t\t@ zx probe J: image words in CPU view\n'
          '\n'
-         '\t\t/* zx probe J: decompressed image in CPU view */\n'
+         '\t\tget_inflated_image_size\tr1, r2, r3\n', "decompressor J probe call")
+sub_once(p, 'reloc_code_end:\n',
+         '.Lzx_jprobe:\n'
          '\t\tmov\tr5, #0\n'
          '\t\tldr\tr3, =0x20518000\n'
          '\t\tldr\tr3, [r3]\n'
@@ -240,12 +245,11 @@ sub_once(p, '\t\tbl\tdecompress_kernel\n\n\t\tget_inflated_image_size\tr1, r2, r
          '\t\tcmp\tr3, r12\n'
          '\t\torreq\tr5, r5, #0x1000\n'
          '\t\tcmp\tr5, #0x3800\n'
-         '\t\tbeq\t.Lzx_decomp_ok\n'
+         '\t\tbxeq\tlr\n'
          '\t\tzx_led_stage_r r5\n'
          '\t\tb\t.\n'
-         '.Lzx_decomp_ok:\n'
          '\n'
-         '\t\tget_inflated_image_size\tr1, r2, r3\n', "decompressor J probe")
+         'reloc_code_end:\n', "decompressor J probe body")
 
 # --- kernel head.S: stages A..R + GPIO page mapping ---
 p = os.path.join(src, "arch/arm/kernel/head.S")
