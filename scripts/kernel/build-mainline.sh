@@ -250,6 +250,24 @@ sub_once(p, 'reloc_code_end:\n',
          '\t\tb\t.\n'
          '\n'
          'reloc_code_end:\n', "decompressor J probe body")
+# No usable UART on UZ901: CONFIG_DEBUG_UNCOMPRESS made decompress_kernel()
+# print "Uncompressing Linux..." through the PL011 debug console before gunzip,
+# polling UART0 FR at 0x01408014.  DEBUG_UNCOMPRESS is disabled in .config
+# below; also make error() show red (0x1000) instead of spinning silently so a
+# decompression failure is distinguishable from a hang.
+p = os.path.join(src, "arch/arm/boot/compressed/misc.c")
+sub_once(p, 'void error(char *x)\n{\n\tarch_error(x);\n',
+         'extern void zx_dbg_led(unsigned int bits);\n\n'
+         'void error(char *x)\n{\n\tzx_dbg_led(0x1000);\n\tarch_error(x);\n',
+         "decompressor error LED")
+p = os.path.join(src, "arch/arm/boot/compressed/head.S")
+sub_once(p, 'reloc_code_end:\n',
+         '\t\t.global\tzx_dbg_led\n'
+         'zx_dbg_led:\n'
+         '\t\tzx_led_stage_r r0\n'
+         '\t\tbx\tlr\n'
+         '\n'
+         'reloc_code_end:\n', "decompressor C LED helper")
 
 # --- kernel head.S: stages A..R + GPIO page mapping ---
 p = os.path.join(src, "arch/arm/kernel/head.S")
@@ -450,10 +468,11 @@ CFG="$SRC/scripts/config"
   --enable  USB_F_RNDIS \
   --enable  USB_CONFIGFS_RNDIS \
   --enable  USB_ETH_RNDIS \
-  --disable DEBUG_INFO
+  --disable DEBUG_INFO \
+  --disable DEBUG_UNCOMPRESS
 
 make -C "$SRC" ARCH=arm CROSS_COMPILE="$CROSS" olddefconfig >/dev/null
-grep -E '^(CONFIG_BLK_DEV_INITRD|CONFIG_INITRAMFS_SOURCE|CONFIG_CMDLINE=|CONFIG_CMDLINE_FROM_BOOTLOADER|CONFIG_CMDLINE_FORCE|CONFIG_CONFIGFS_FS|CONFIG_USB_F_RNDIS|CONFIG_USB_CONFIGFS_RNDIS|CONFIG_USB_ETH_RNDIS|CONFIG_ARM_APPENDED_DTB|CONFIG_DEBUG_INFO|CONFIG_MODULES|CONFIG_USB_CONFIGFS_ACM|CONFIG_USB_DWC2|CONFIG_USB_ETH)=' \
+grep -E '^(CONFIG_BLK_DEV_INITRD|CONFIG_INITRAMFS_SOURCE|CONFIG_CMDLINE=|CONFIG_CMDLINE_FROM_BOOTLOADER|CONFIG_CMDLINE_FORCE|CONFIG_CONFIGFS_FS|CONFIG_USB_F_RNDIS|CONFIG_USB_CONFIGFS_RNDIS|CONFIG_USB_ETH_RNDIS|CONFIG_ARM_APPENDED_DTB|CONFIG_DEBUG_INFO|CONFIG_DEBUG_UNCOMPRESS|CONFIG_MODULES|CONFIG_USB_CONFIGFS_ACM|CONFIG_USB_DWC2|CONFIG_USB_ETH)=' \
   "$SRC/.config" | tee "$OUT/config-check.txt"
 
 # ---- 3) build -------------------------------------------------------------
