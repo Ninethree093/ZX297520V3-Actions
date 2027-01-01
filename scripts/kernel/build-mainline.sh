@@ -146,35 +146,46 @@ HELPER_C = r"""// SPDX-License-Identifier: GPL-2.0-only
 /*
  * zx297520v3 boot-stage LED debug (UZ901 has no usable UART).
  *
- * head.S maps physical 0x01300000..0x013fffff at 0xffa00000 so early C code
- * can drive the LEDs on GPIO 123/124/125 (gpio7 bits 11..13) before any
- * driver or ioremap is available.  Stage codes are written by the kernel
- * patches applied in scripts/kernel/build-mainline.sh (0b).
+ * head.S maps two 1MB physical blocks for early C code (before any driver or
+ * ioremap is available):
+ *   0x01300000 -> 0xffa00000  (PD block:     0x01303028)
+ *   0x00100000 -> 0xffb00000  (AON + GPIO7: 0x0013c010, 0x0013c02c, 0x0013d1c0)
+ * NOTE: the AON pinmux and gpio7 registers live at 0x0013c0xx/0x0013d0xx, NOT
+ * at 0x013c0xx -- the old single-base translation made zx_led_stage() fault on
+ * its very first readl() in start_kernel() (LED stayed dark).  Stage codes are
+ * written by the kernel patches applied in scripts/kernel/build-mainline.sh.
  */
 #include <linux/io.h>
 #include <linux/types.h>
 
-#define ZX_DBG_PHYS_BASE	0x01300000UL
-#define ZX_DBG_VIRT_BASE	0xffa00000UL
+#define ZX_DBG_PHYS_PD		0x01300000UL
+#define ZX_DBG_VIRT_PD		0xffa00000UL
+#define ZX_DBG_PHYS_AON		0x00100000UL
+#define ZX_DBG_VIRT_AON		0xffb00000UL
 
-static void __iomem *zx_dbg_reg(unsigned long phys)
+static void __iomem *zx_pd_reg(unsigned long phys)
 {
-	return (void __iomem *)(ZX_DBG_VIRT_BASE + (phys - ZX_DBG_PHYS_BASE));
+	return (void __iomem *)(ZX_DBG_VIRT_PD + (phys - ZX_DBG_PHYS_PD));
+}
+
+static void __iomem *zx_aon_reg(unsigned long phys)
+{
+	return (void __iomem *)(ZX_DBG_VIRT_AON + (phys - ZX_DBG_PHYS_AON));
 }
 
 void zx_led_stage(unsigned int bits)
 {
-	void __iomem *top = zx_dbg_reg(0x013c000);
-	void __iomem *pd = zx_dbg_reg(0x01303000);
-	void __iomem *gpio = zx_dbg_reg(0x013d000);
+	void __iomem *aon = zx_aon_reg(0x0013c000);
+	void __iomem *pd = zx_pd_reg(0x01303000);
+	void __iomem *gpio = zx_aon_reg(0x0013d000);
 	u32 v;
 	u16 w;
 
 	/* mux pins 123/124/125 to GPIO (all mux fields = 0) */
-	v = readl(top + 0x10);
-	writel(v & ~0x3f00u, top + 0x10);
-	v = readl(top + 0x2c);
-	writel(v & ~0x70u, top + 0x2c);
+	v = readl(aon + 0x10);
+	writel(v & ~0x3f00u, aon + 0x10);
+	v = readl(aon + 0x2c);
+	writel(v & ~0x70u, aon + 0x2c);
 	v = readl(pd + 0x28);
 	writel(v & ~0x300u, pd + 0x28);
 
@@ -329,14 +340,27 @@ FDT_ANCHOR = ('\tstrne\tr6, [r3], #1 << PMD_ENTRY_ORDER\n'
               '\taddne\tr6, r6, #1 << SECTION_SHIFT\n'
               '\tstrne\tr6, [r3]\n')
 MAP = FDT_ANCHOR + (
-    '\n\t/* zx debug: map phys 0x01300000 (pinctrl+GPIO) at 0xffa00000 */\n'
+    '\n\t/* zx debug: map phys 0x01300000 (PD 0x1303028) at 0xffa00000 */\n'
     '\tldr\tr6, [r10, #PROCINFO_IO_MMUFLAGS]\n'
     '\tldr\tr3, =0x01300000\n'
     '\torr\tr3, r6, r3\n'
     '\tldr\tr0, =0xffa00000\n'
     '\tadd\tr0, r4, r0, lsr #(SECTION_SHIFT - PMD_ENTRY_ORDER)\n'
+    '\tstr\tr3, [r0]\n'
+    '\n\t/* zx debug: map phys 0x00100000 (AON 0x13c010/0x13c02c, gpio7 0x13d1c0)\n'
+    '\t * at 0xffb00000 -- these registers are NOT in the 0x01300000 block. */\n'
+    '\tldr\tr3, =0x00100000\n'
+    '\torr\tr3, r6, r3\n'
+    '\tldr\tr0, =0xffb00000\n'
+    '\tadd\tr0, r4, r0, lsr #(SECTION_SHIFT - PMD_ENTRY_ORDER)\n'
     '\tstr\tr3, [r0]\n')
 sub_once(p, FDT_ANCHOR, MAP, "kernel head gpio mapping")
+# __mmap_switched (MMU on, bss cleared): cyan = reached C with working mappings.
+p = os.path.join(src, "arch/arm/kernel/head-common.S")
+sub_once(p, '\tbl\t__memset\t\t\t@ clear .bss\n',
+         '\tbl\t__memset\t\t\t@ clear .bss\n'
+         '\tmov\tr0, #0x2800\n'
+         '\tbl\tzx_led_stage\n', "mmap_switched cyan probe")
 
 # --- C helper + Makefile ---
 helper = os.path.join(src, "arch/arm/mach-zte/zx-dbg-led.c")
