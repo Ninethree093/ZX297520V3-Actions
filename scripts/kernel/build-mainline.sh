@@ -65,18 +65,21 @@ fi
 #   blue+grn  (0x2800) = D0 r2 (atags/dtb) outside 0x20000000..0x21ffffff
 #   red+grn   (0x3000) = D1 r2 in RAM but [r2] is not a DTB magic
 #   all       (0x3800) = D2 r2 ok + DTB magic (transient)
-#   When __lookup_processor_type returns 0 the LED shows three independent bits
-#   and then hangs.  U-Boot writes 0xCAFEBABE to 0x20f831d0 (the proc_info
-#   table) before bootz:
+#   Decompressor stages: blue (0x0800) entry, purple (0x1800) after DTB check,
+#   yellow (0x3000) after cache_off.
+#   J probe (decompressor, right after decompress_kernel() returns, MMU+cache
+#   still on, so it reads the CPU's view of the decompressed image):
+#                    B = [0x20518000] (image+0x100000) == 0xe3530000
+#                    G = [0x20c53000] (image+0x84b000, __start_rodata) == 0x74696e69
+#                    R = [0x20f831f0] (image+0xa7b1f0, __proc_info_begin) == 0x410fc050
+#   all three (white) -> continue with flush + cache_off + enter kernel;
+#   otherwise the LED shows the bits and hangs.  Purple steady = stuck inside
+#   decompress_kernel() (e.g. error() halt).
+#   Kernel lookup-failure probe (only reached when lookup returns 0):
 #                    R = marker 0xCAFEBABE survived at [__proc_info_begin]
-#                    G = [__start_rodata]    == 0x74696e69 ("initcall_blackli")
-#                    B = [__initramfs_start] == 0x00088b1f (gzip magic)
-#   i.e. did the decompressor ever write DDR at all / is the image intact
-#   before (rodata, offset 0x84b000) and after (initramfs, 0xa8d0c0) the table
-#   (0xa7b1d0).  (previous rounds: F1 table word wrong; G offset 0xa7b1d0 and
-#   _text==0x20508000 right but [T]!=0; H all three table words wrong.)
+#                    G = [__start_rodata]    == 0x74696e69
+#                    B = [__initramfs_start] == 0x00088b1f
 #   white(0x3800) steady afterwards = start_kernel() reached (C marker).
-# (decompressor markers 0x0800/0x1000/0x1800 flash by in microseconds)
 # head.S maps phys 0x01300000..0x013fffff (pinctrl + GPIO) at 0xffa00000
 # (1 MB device section in the FDT_FIXED_BASE gap) so that C code can call
 # zx_led_stage() before any driver or ioremap is available.
@@ -199,8 +202,8 @@ p = os.path.join(src, "arch/arm/boot/compressed/head.S")
 sub_once(p, '\t\t.section ".start", "ax"\n', MACRO + '\t\t.section ".start", "ax"\n', "compressed macro")
 sub_once(p, '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n',
          '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n\t\tzx_led_stage 0x0800\n', "compressed stage 1")
-sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x1000\n', "compressed stage 2")
-sub_once(p, '\t\tbl\tcache_off\n', '\t\tbl\tcache_off\n\t\tzx_led_stage 0x1800\n', "compressed stage 3")
+sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x1800\n', "compressed stage 2")
+sub_once(p, '\t\tbl\tcache_off\n', '\t\tbl\tcache_off\n\t\tzx_led_stage 0x3000\n', "compressed stage 3")
 sub_once(p, '\t\tbl\tcache_clean_flush\n\t\tbl\tcache_off\n',
          '\t\tbl\tcache_clean_flush\n'
          '\t\t/* zx: full D-cache clean+invalidate by set/way as a safety net */\n'
@@ -209,6 +212,40 @@ sub_once(p, '\t\tbl\tcache_clean_flush\n\t\tbl\tcache_off\n',
          '\t\tmcr\tp15, 0, r0, c7, c14, 0\t@ DCCISW: clean+invalidate all D\n'
          '\t\tmcr\tp15, 0, r0, c7, c10, 4\t@ DSB\n'
          '\t\tbl\tcache_off\n', "decompressor full dcache clean")
+# J probe: right after decompress_kernel() returns (MMU + D-cache still on, so
+# this is the CPU's view of the decompressed image, before any cache flush).
+#   B(0x0800) = [0x20518000] (image+0x100000)        == 0xe3530000
+#   G(0x2000) = [0x20c53000] (image+0x84b000 rodata) == 0x74696e69
+#   R(0x1000) = [0x20f831f0] (image+0xa7b1f0 table)  == 0x410fc050
+# all three match -> keep going (flush, cache_off, enter kernel); otherwise
+# show the bits and hang.  Stuck inside decompress_kernel -> purple (stage 2).
+sub_once(p, '\t\tbl\tdecompress_kernel\n\n\t\tget_inflated_image_size\tr1, r2, r3\n',
+         '\t\tbl\tdecompress_kernel\n'
+         '\n'
+         '\t\t/* zx probe J: decompressed image in CPU view */\n'
+         '\t\tmov\tr5, #0\n'
+         '\t\tldr\tr3, =0x20518000\n'
+         '\t\tldr\tr3, [r3]\n'
+         '\t\tldr\tr12, =0xe3530000\n'
+         '\t\tcmp\tr3, r12\n'
+         '\t\torreq\tr5, r5, #0x0800\n'
+         '\t\tldr\tr3, =0x20c53000\n'
+         '\t\tldr\tr3, [r3]\n'
+         '\t\tldr\tr12, =0x74696e69\n'
+         '\t\tcmp\tr3, r12\n'
+         '\t\torreq\tr5, r5, #0x2000\n'
+         '\t\tldr\tr3, =0x20f831f0\n'
+         '\t\tldr\tr3, [r3]\n'
+         '\t\tldr\tr12, =0x410fc050\n'
+         '\t\tcmp\tr3, r12\n'
+         '\t\torreq\tr5, r5, #0x1000\n'
+         '\t\tcmp\tr5, #0x3800\n'
+         '\t\tbeq\t.Lzx_decomp_ok\n'
+         '\t\tzx_led_stage_r r5\n'
+         '\t\tb\t.\n'
+         '.Lzx_decomp_ok:\n'
+         '\n'
+         '\t\tget_inflated_image_size\tr1, r2, r3\n', "decompressor J probe")
 
 # --- kernel head.S: stages A..R + GPIO page mapping ---
 p = os.path.join(src, "arch/arm/kernel/head.S")
