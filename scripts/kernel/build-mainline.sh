@@ -66,11 +66,11 @@ fi
 #   red+grn   (0x3000) = D1 r2 in RAM but [r2] is not a DTB magic
 #   all       (0x3800) = D2 r2 ok + DTB magic (transient)
 #   When __lookup_processor_type returns 0 the LED shows three independent bits
-#   and then hangs:  R = ((__proc_info_begin - _text) == 0xa7b1d0) table offset
-#                    G = (_text == 0x20508000) expected load address
-#                    B = ([__proc_info_begin] == 0) table word is zero
-#   e.g. white = offset ok + load addr ok + zeroed table; yellow(0x3000) =
-#   offset ok + load addr ok + non-zero garbage; red(0x1000) = offset wrong.
+#   and then hangs:  R = (proc_info_list[0].cpu_val  == 0x410fc050)
+#                    G = (proc_info_list[0].cpu_mask == 0xff0ffff0)
+#                    B = (proc_info_list[0].mm_mmu_flags == 0xc0e)
+#   white(0x3800) = all three words intact;  e.g. yellow(0x3000) = cpu_val and
+#   cpu_mask intact but mm_mmu_flags not;  off(0x0000) = all three garbage.
 # (decompressor markers 0x0800/0x1000/0x1800 flash by in microseconds)
 # head.S maps phys 0x01300000..0x013fffff (pinctrl + GPIO) at 0xffa00000
 # (1 MB device section in the FDT_FIXED_BASE gap) so that C code can call
@@ -202,29 +202,30 @@ p = os.path.join(src, "arch/arm/kernel/head.S")
 sub_once(p, '\t__HEAD\nENTRY(stext)\n', MACRO + '\t__HEAD\nENTRY(stext)\n', "kernel head macro")
 sub_once(p, 'skip_zx_hack:\n', 'skip_zx_hack:\n\tzx_led_stage 0x2000\n', "stage A skip_zx_hack")
 sub_once(p, '\tsafe_svcmode_maskall r9\n', '\tsafe_svcmode_maskall r9\n\tzx_led_stage 0x0800\n', "stage B svc mode")
-# G1..G3: __lookup_processor_type returned 0 (and F1 showed the table word is
-# not 0x410fc050).  Probe: R = (T - _text == 0xa7b1d0) table offset in image,
-# G = (_text == 0x20508000) expected load address, B = ([T] == 0) zeroed word.
+# H1..H3: lookup returned 0 and G showed the table word at the right address is
+# non-zero garbage.  Are the first three words of proc_info_list[0] intact?
+# R = cpu_val == 0x410fc050, G = cpu_mask == 0xff0ffff0, B = mm_mmu_flags == 0xc0e.
 sub_once(p, '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n',
          '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n'
          '\tcmp\tr5, #0\n'
          '\tbne\t.Lzx_lookup_ok\n'
-         '\tadr_l\tr4, _text\n'
          '\tadr_l\tr6, __proc_info_begin\n'
          '\tmov\tr5, #0\n'
-         '\tsub\tr12, r6, r4\n'
-         '\tldr\tr3, =0xa7b1d0\n'
-         '\tcmp\tr12, r3\n'
-         '\torreq\tr5, r5, #0x1000\n'
-         '\tldr\tr3, =0x20508000\n'
-         '\tcmp\tr4, r3\n'
-         '\torreq\tr5, r5, #0x2000\n'
          '\tldr\tr3, [r6]\n'
-         '\tcmp\tr3, #0\n'
+         '\tldr\tr12, =0x410fc050\n'
+         '\tcmp\tr3, r12\n'
+         '\torreq\tr5, r5, #0x1000\n'
+         '\tldr\tr3, [r6, #4]\n'
+         '\tldr\tr12, =0xff0ffff0\n'
+         '\tcmp\tr3, r12\n'
+         '\torreq\tr5, r5, #0x2000\n'
+         '\tldr\tr3, [r6, #8]\n'
+         '\tldr\tr12, =0xc0e\n'
+         '\tcmp\tr3, r12\n'
          '\torreq\tr5, r5, #0x0800\n'
          '\tzx_led_stage_r r5\n'
          '\tb\t.\n'
-         '.Lzx_lookup_ok:\n', "stage G1..G3 runtime address probe")
+         '.Lzx_lookup_ok:\n', "stage H1..H3 proc_info words")
 # D0/D1/D2: sanity of r2 (atags/dtb pointer) before __vet_atags touches it,
 # then R once __vet_atags returned.
 sub_once(p, '\tbl\t__vet_atags\n',
