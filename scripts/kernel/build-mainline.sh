@@ -66,11 +66,16 @@ fi
 #   red+grn   (0x3000) = D1 r2 in RAM but [r2] is not a DTB magic
 #   all       (0x3800) = D2 r2 ok + DTB magic (transient)
 #   When __lookup_processor_type returns 0 the LED shows three independent bits
-#   and then hangs:  R = (proc_info_list[0].cpu_val  == 0x410fc050)
-#                    G = (proc_info_list[0].cpu_mask == 0xff0ffff0)
-#                    B = (proc_info_list[0].mm_mmu_flags == 0xc0e)
-#   white(0x3800) = all three words intact;  e.g. yellow(0x3000) = cpu_val and
-#   cpu_mask intact but mm_mmu_flags not;  off(0x0000) = all three garbage.
+#   and then hangs.  U-Boot writes 0xCAFEBABE to 0x20f831d0 (the proc_info
+#   table) before bootz:
+#                    R = marker 0xCAFEBABE survived at [__proc_info_begin]
+#                    G = [__start_rodata]    == 0x74696e69 ("initcall_blackli")
+#                    B = [__initramfs_start] == 0x00088b1f (gzip magic)
+#   i.e. did the decompressor ever write DDR at all / is the image intact
+#   before (rodata, offset 0x84b000) and after (initramfs, 0xa8d0c0) the table
+#   (0xa7b1d0).  (previous rounds: F1 table word wrong; G offset 0xa7b1d0 and
+#   _text==0x20508000 right but [T]!=0; H all three table words wrong.)
+#   white(0x3800) steady afterwards = start_kernel() reached (C marker).
 # (decompressor markers 0x0800/0x1000/0x1800 flash by in microseconds)
 # head.S maps phys 0x01300000..0x013fffff (pinctrl + GPIO) at 0xffa00000
 # (1 MB device section in the FDT_FIXED_BASE gap) so that C code can call
@@ -196,15 +201,25 @@ sub_once(p, '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n',
          '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n\t\tzx_led_stage 0x0800\n', "compressed stage 1")
 sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x1000\n', "compressed stage 2")
 sub_once(p, '\t\tbl\tcache_off\n', '\t\tbl\tcache_off\n\t\tzx_led_stage 0x1800\n', "compressed stage 3")
+sub_once(p, '\t\tbl\tcache_clean_flush\n\t\tbl\tcache_off\n',
+         '\t\tbl\tcache_clean_flush\n'
+         '\t\t/* zx: full D-cache clean+invalidate by set/way as a safety net */\n'
+         '\t\tmov\tr0, #0\n'
+         '\t\tmcr\tp15, 0, r0, c7, c10, 4\t@ DSB\n'
+         '\t\tmcr\tp15, 0, r0, c7, c14, 0\t@ DCCISW: clean+invalidate all D\n'
+         '\t\tmcr\tp15, 0, r0, c7, c10, 4\t@ DSB\n'
+         '\t\tbl\tcache_off\n', "decompressor full dcache clean")
 
 # --- kernel head.S: stages A..R + GPIO page mapping ---
 p = os.path.join(src, "arch/arm/kernel/head.S")
 sub_once(p, '\t__HEAD\nENTRY(stext)\n', MACRO + '\t__HEAD\nENTRY(stext)\n', "kernel head macro")
 sub_once(p, 'skip_zx_hack:\n', 'skip_zx_hack:\n\tzx_led_stage 0x2000\n', "stage A skip_zx_hack")
 sub_once(p, '\tsafe_svcmode_maskall r9\n', '\tsafe_svcmode_maskall r9\n\tzx_led_stage 0x0800\n', "stage B svc mode")
-# H1..H3: lookup returned 0 and G showed the table word at the right address is
-# non-zero garbage.  Are the first three words of proc_info_list[0] intact?
-# R = cpu_val == 0x410fc050, G = cpu_mask == 0xff0ffff0, B = mm_mmu_flags == 0xc0e.
+# I1..I3: lookup returned 0 and the table words are garbage.  U-Boot writes
+# 0xCAFEBABE to 0x20f831d0 before bootz.  R = marker survived at the table,
+# G = [__start_rodata] == 0x74696e69 (offset 0x84b000), B = [__initramfs_start]
+# == 0x00088b1f (offset 0xa8d0c0).  Tells whether decompression ever wrote the
+# table area and whether the image is intact before/after it.
 sub_once(p, '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n',
          '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n'
          '\tcmp\tr5, #0\n'
@@ -212,20 +227,22 @@ sub_once(p, '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n',
          '\tadr_l\tr6, __proc_info_begin\n'
          '\tmov\tr5, #0\n'
          '\tldr\tr3, [r6]\n'
-         '\tldr\tr12, =0x410fc050\n'
+         '\tldr\tr12, =0xcafebabe\n'
          '\tcmp\tr3, r12\n'
          '\torreq\tr5, r5, #0x1000\n'
-         '\tldr\tr3, [r6, #4]\n'
-         '\tldr\tr12, =0xff0ffff0\n'
+         '\tadr_l\tr6, __start_rodata\n'
+         '\tldr\tr3, [r6]\n'
+         '\tldr\tr12, =0x74696e69\n'
          '\tcmp\tr3, r12\n'
          '\torreq\tr5, r5, #0x2000\n'
-         '\tldr\tr3, [r6, #8]\n'
-         '\tldr\tr12, =0xc0e\n'
+         '\tadr_l\tr6, __initramfs_start\n'
+         '\tldr\tr3, [r6]\n'
+         '\tldr\tr12, =0x00088b1f\n'
          '\tcmp\tr3, r12\n'
          '\torreq\tr5, r5, #0x0800\n'
          '\tzx_led_stage_r r5\n'
          '\tb\t.\n'
-         '.Lzx_lookup_ok:\n', "stage H1..H3 proc_info words")
+         '.Lzx_lookup_ok:\n', "stage I1..I3 marker + rodata/initramfs words")
 # D0/D1/D2: sanity of r2 (atags/dtb pointer) before __vet_atags touches it,
 # then R once __vet_atags returned.
 sub_once(p, '\tbl\t__vet_atags\n',
@@ -262,7 +279,7 @@ MAP = FDT_ANCHOR + (
     '\tstr\tr3, [r0]\n')
 sub_once(p, FDT_ANCHOR, MAP, "kernel head gpio mapping")
 
-# --- C helper + Makefile (kept for later C-side stages; not called yet) ---
+# --- C helper + Makefile ---
 helper = os.path.join(src, "arch/arm/mach-zte/zx-dbg-led.c")
 open(helper, "w", encoding="utf-8", newline="\n").write(HELPER_C)
 print("   wrote: arch/arm/mach-zte/zx-dbg-led.c")
@@ -270,6 +287,17 @@ p = os.path.join(src, "arch/arm/mach-zte/Makefile")
 sub_once(p, 'obj-$(CONFIG_SOC_ZX297520V3) += zx297520v3.o\n',
          'obj-$(CONFIG_SOC_ZX297520V3) += zx297520v3.o\nobj-$(CONFIG_SOC_ZX297520V3) += zx-dbg-led.o\n',
          "mach-zte Makefile")
+# white LED from start_kernel(): proves lookup+page tables+mmu switch worked
+p = os.path.join(src, "init/main.c")
+sub_once(p, '\tchar *command_line;\n\tchar *after_dashes;\n\n\tset_task_stack_end_magic(&init_task);\n',
+         '\tchar *command_line;\n\tchar *after_dashes;\n'
+         '#ifdef CONFIG_SOC_ZX297520V3\n'
+         '\textern void zx_led_stage(unsigned int bits);\n'
+         '#endif\n\n'
+         '\tset_task_stack_end_magic(&init_task);\n'
+         '#ifdef CONFIG_SOC_ZX297520V3\n'
+         '\tzx_led_stage(0x3800);\n'
+         '#endif\n', "start_kernel reached marker")
 PYEOF
 
 # ---- 1) custom initramfs --------------------------------------------------
