@@ -59,18 +59,22 @@ fi
 # Three LEDs (GPIO 123/124/125 = gpio7 bits 11/12/13) encode the boot stage in
 # binary, steady state, so a hang can be located with nothing but the eyes:
 #   wifi   (0x0800) = 1  decompressor entered
-#   red    (0x1000) = 2  appended DTB found / ATAGs processed
+#   red    (0x1000) = 2  appended DTB found
 #   w+red  (0x1800) = 3  decompressed, about to enter the kernel
-#   green  (0x2000) = 4  kernel head.S passed the GIC/EL3 section (MMU still off)
-#   w+grn  (0x2800) = 5  setup_arch: early_ioremap up
-#   r+grn  (0x3000) = 6  mm_core_init done (about to run init)
-#   all    (0x3800) = 7  initramfs running (set by rcS)
+#   green  (0x2000) = 4  kernel head.S passed the GIC/EL3 section (MMU off)
+#   none   (0x0000) = -  head.S __create_page_tables done (still MMU off)
+#   w+grn  (0x2800) = 5  start_kernel() entered (MMU on, C world)
+#   r+grn  (0x3000) = 6  setup_machine_fdt() matched a machine descriptor
+#   all    (0x3800) = 7  setup_arch reached early_ioremap_init (also rcS)
+# head.S maps phys 0x01300000..0x013fffff (pinctrl + GPIO) at 0xffa00000
+# (1 MB device section in the FDT_FIXED_BASE gap) so that C code can call
+# zx_led_stage() before any driver or ioremap is available.
 echo "== patching LED stage markers"
 python3 - "$SRC" <<'PYEOF'
 import os, sys
 src = sys.argv[1]
 
-MACRO = r'''
+MACRO = r"""
 /* zx297520v3 debug: encode a boot stage on GPIO 123/124/125 (no UART).
  * Uses only r3 and r12.  GPIO mux = 0 (aon 0x13c010[13:8], top 0x13c02c[6:4],
  * pd 0x1303028[9:8]); gpio7 dirout 0x13d1c0, set 0x13d1d8, clr 0x13d1dc. */
@@ -98,7 +102,51 @@ MACRO = r'''
 	ldr	r3, =0x13d1d8
 	strh	r12, [r3]
 .endm
-'''
+"""
+
+HELPER_C = r"""// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * zx297520v3 boot-stage LED debug (UZ901 has no usable UART).
+ *
+ * head.S maps physical 0x01300000..0x013fffff at 0xffa00000 so early C code
+ * can drive the LEDs on GPIO 123/124/125 (gpio7 bits 11..13) before any
+ * driver or ioremap is available.  Stage codes are written by the kernel
+ * patches applied in scripts/kernel/build-mainline.sh (0b).
+ */
+#include <linux/io.h>
+#include <linux/types.h>
+
+#define ZX_DBG_PHYS_BASE	0x01300000UL
+#define ZX_DBG_VIRT_BASE	0xffa00000UL
+
+static void __iomem *zx_dbg_reg(unsigned long phys)
+{
+	return (void __iomem *)(ZX_DBG_VIRT_BASE + (phys - ZX_DBG_PHYS_BASE));
+}
+
+void zx_led_stage(unsigned int bits)
+{
+	void __iomem *top = zx_dbg_reg(0x013c000);
+	void __iomem *pd = zx_dbg_reg(0x01303000);
+	void __iomem *gpio = zx_dbg_reg(0x013d000);
+	u32 v;
+	u16 w;
+
+	/* mux pins 123/124/125 to GPIO (all mux fields = 0) */
+	v = readl(top + 0x10);
+	writel(v & ~0x3f00u, top + 0x10);
+	v = readl(top + 0x2c);
+	writel(v & ~0x70u, top + 0x2c);
+	v = readl(pd + 0x28);
+	writel(v & ~0x300u, pd + 0x28);
+
+	/* gpio7 bits 11..13 as outputs, then set the stage code */
+	w = readw(gpio + 0x1c0);
+	writew(w | 0x3800u, gpio + 0x1c0);
+	writew(0x3800u, gpio + 0x1dc);
+	writew((u16)bits, gpio + 0x1d8);
+}
+"""
 
 def sub_once(path, old, new, tag):
     s = open(path, encoding="utf-8").read()
@@ -119,63 +167,49 @@ sub_once(p, '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n',
 sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x1000\n', "compressed stage 2")
 sub_once(p, '\t\tbl\tcache_off\n', '\t\tbl\tcache_off\n\t\tzx_led_stage 0x1800\n', "compressed stage 3")
 
-# --- kernel head.S: stage 4 right after the EL3/GIC section (MMU off) ---
+# --- kernel head.S: stage 4, GPIO page mapping, stage 0 ---
 p = os.path.join(src, "arch/arm/kernel/head.S")
 sub_once(p, '\t__HEAD\nENTRY(stext)\n', MACRO + '\t__HEAD\nENTRY(stext)\n', "kernel head macro")
 sub_once(p, 'skip_zx_hack:\n', 'skip_zx_hack:\n\tzx_led_stage 0x2000\n', "kernel stage 4")
+FDT_ANCHOR = ('\tstrne\tr6, [r3], #1 << PMD_ENTRY_ORDER\n'
+              '\taddne\tr6, r6, #1 << SECTION_SHIFT\n'
+              '\tstrne\tr6, [r3]\n')
+MAP = FDT_ANCHOR + (
+    '\n\t/* zx debug: map phys 0x01300000 (pinctrl+GPIO) at 0xffa00000 */\n'
+    '\tldr\tr6, [r10, #PROCINFO_IO_MMUFLAGS]\n'
+    '\tldr\tr3, =0x01300000\n'
+    '\torr\tr3, r6, r3\n'
+    '\tldr\tr0, =0xffa00000\n'
+    '\tadd\tr0, r4, r0, lsr #(SECTION_SHIFT - PMD_ENTRY_ORDER)\n'
+    '\tstr\tr3, [r0]\n')
+sub_once(p, FDT_ANCHOR, MAP, "kernel head gpio mapping")
+sub_once(p, '\tbl\t__create_page_tables\n',
+         '\tbl\t__create_page_tables\n\tzx_led_stage 0x0000\n', "kernel stage 0")
 
-# --- setup_arch: stage 5 (early_ioremap available) ---
+# --- C helper + Makefile ---
+helper = os.path.join(src, "arch/arm/mach-zte/zx-dbg-led.c")
+open(helper, "w", encoding="utf-8", newline="\n").write(HELPER_C)
+print("   wrote: arch/arm/mach-zte/zx-dbg-led.c")
+p = os.path.join(src, "arch/arm/mach-zte/Makefile")
+sub_once(p, 'obj-$(CONFIG_SOC_ZX297520V3) += zx297520v3.o\n',
+         'obj-$(CONFIG_SOC_ZX297520V3) += zx297520v3.o\nobj-$(CONFIG_SOC_ZX297520V3) += zx-dbg-led.o\n',
+         "mach-zte Makefile")
+
+# --- setup_arch: stage 6 (mdesc found) and stage 7 (early_ioremap_init) ---
 p = os.path.join(src, "arch/arm/kernel/setup.c")
-sub_once(p, '#include <linux/efi.h>\n', '#include <linux/efi.h>\n#include <linux/io.h>\n', "setup.c io.h")
-STAGE5 = r'''
-	/* zx_led_stage(5): setup_arch reached, early_ioremap usable */
-	{
-		void __iomem *zx_gpio = early_ioremap(0x13d000, 0x1000);
-		void __iomem *zx_top = early_ioremap(0x13c000, 0x1000);
-		void __iomem *zx_pd = early_ioremap(0x1303000, 0x1000);
-		u32 v;
-		if (zx_top) {
-			v = readl(zx_top + 0x10); writel(v & ~0x3f00u, zx_top + 0x10);
-			v = readl(zx_top + 0x2c); writel(v & ~0x70u, zx_top + 0x2c);
-		}
-		if (zx_pd) {
-			v = readl(zx_pd + 0x28); writel(v & ~0x300u, zx_pd + 0x28);
-		}
-		if (zx_gpio) {
-			u16 w = readw(zx_gpio + 0x1c0);
-			writew(w | 0x3800, zx_gpio + 0x1c0);
-			writew(0x3800, zx_gpio + 0x1dc);
-			writew(0x2800, zx_gpio + 0x1d8);
-		}
-	}
-'''
-sub_once(p, '\tearly_ioremap_init();\n', '\tearly_ioremap_init();\n' + STAGE5, "setup.c stage 5")
+sub_once(p, '#include <linux/efi.h>\n',
+         '#include <linux/efi.h>\nextern void zx_led_stage(unsigned int bits);\n', "setup.c extern")
+sub_once(p, '\t\t\tmemblock_reserve(__atags_pointer,\n\t\t\t\t\t fdt_totalsize(atags_vaddr));\n\t}\n\tif (!mdesc)\n',
+         '\t\t\tmemblock_reserve(__atags_pointer,\n\t\t\t\t\t fdt_totalsize(atags_vaddr));\n\t}\n\tif (mdesc)\n\t\tzx_led_stage(6);\n\tif (!mdesc)\n',
+         "setup.c stage 6")
+sub_once(p, '\tearly_ioremap_init();\n',
+         '\tearly_ioremap_init();\n\tzx_led_stage(7);\n', "setup.c stage 7")
 
-# --- start_kernel: stage 6 (after mm_core_init, ioremap usable) ---
+# --- start_kernel: stage 5 ---
 p = os.path.join(src, "init/main.c")
-STAGE6 = r'''
-	/* zx_led_stage(6): mm_core_init done */
-	{
-		void __iomem *zx_gpio = ioremap(0x13d000, 0x1000);
-		void __iomem *zx_top = ioremap(0x13c000, 0x1000);
-		void __iomem *zx_pd = ioremap(0x1303000, 0x1000);
-		u32 v;
-		if (zx_top) {
-			v = readl(zx_top + 0x10); writel(v & ~0x3f00u, zx_top + 0x10);
-			v = readl(zx_top + 0x2c); writel(v & ~0x70u, zx_top + 0x2c);
-		}
-		if (zx_pd) {
-			v = readl(zx_pd + 0x28); writel(v & ~0x300u, zx_pd + 0x28);
-		}
-		if (zx_gpio) {
-			u16 w = readw(zx_gpio + 0x1c0);
-			writew(w | 0x3800, zx_gpio + 0x1c0);
-			writew(0x3800, zx_gpio + 0x1dc);
-			writew(0x3000, zx_gpio + 0x1d8);
-		}
-	}
-'''
-sub_once(p, '\tmm_core_init();\n', '\tmm_core_init();\n' + STAGE6, "main.c stage 6")
+sub_once(p, '#include <linux/io.h>\n',
+         '#include <linux/io.h>\nextern void zx_led_stage(unsigned int bits);\n', "main.c extern")
+sub_once(p, '\tchar *after_dashes;\n', '\tchar *after_dashes;\n\n\tzx_led_stage(5);\n', "main.c stage 5")
 PYEOF
 
 # ---- 1) custom initramfs --------------------------------------------------
