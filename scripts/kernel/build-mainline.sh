@@ -60,17 +60,17 @@ fi
 # wifi_led / modem_r_led / modem_g_led; all three on = white) encode the boot
 # stage, steady state, so a hang can be located with nothing but the eyes:
 #   none      (0x0000) = R  __vet_atags returned (lookup ok)
-#   blue      (0x0800) = B  after safe_svcmode_maskall / F2: mrc MIDR read 0
-#   red       (0x1000) = F3: lookup failed, MIDR non-zero, arch bits != 0xf
-#   blue+red  (0x1800) = F4: lookup failed, MIDR arch bits 0xf, != 0x410fd034
-#   green     (0x2000) = A  after GIC/EL3 section / F1: lookup failed AND the
-#                             table entry at adr_l __proc_info_begin is not
-#                             0x410fc050/0xff0ffff0 (bad read or bad image)
+#   blue      (0x0800) = B  after safe_svcmode_maskall
+#   green     (0x2000) = A  after GIC/EL3 section
 #   blue+grn  (0x2800) = D0 r2 (atags/dtb) outside 0x20000000..0x21ffffff
 #   red+grn   (0x3000) = D1 r2 in RAM but [r2] is not a DTB magic
-#   all       (0x3800) = D2 r2 ok + DTB magic (transient) /
-#                         F5: lookup failed although table read ok and MIDR
-#                             == 0x410fd034 (loop anomaly)
+#   all       (0x3800) = D2 r2 ok + DTB magic (transient)
+#   When __lookup_processor_type returns 0 the LED shows three independent bits
+#   and then hangs:  R = ((__proc_info_begin - _text) == 0xa7b1d0) table offset
+#                    G = (_text == 0x20508000) expected load address
+#                    B = ([__proc_info_begin] == 0) table word is zero
+#   e.g. white = offset ok + load addr ok + zeroed table; yellow(0x3000) =
+#   offset ok + load addr ok + non-zero garbage; red(0x1000) = offset wrong.
 # (decompressor markers 0x0800/0x1000/0x1800 flash by in microseconds)
 # head.S maps phys 0x01300000..0x013fffff (pinctrl + GPIO) at 0xffa00000
 # (1 MB device section in the FDT_FIXED_BASE gap) so that C code can call
@@ -107,6 +107,30 @@ MACRO = r"""
 	ldr	r12, =(\val)
 	ldr	r3, =0x13d1d8
 	strh	r12, [r3]
+.endm
+/* same, but the stage code is in \reg (not r3/r12) */
+.macro zx_led_stage_r, reg
+	ldr	r3, =0x13c010
+	ldr	r12, [r3]
+	bic	r12, r12, #0x3f00
+	str	r12, [r3]
+	ldr	r3, =0x13c02c
+	ldr	r12, [r3]
+	bic	r12, r12, #0x70
+	str	r12, [r3]
+	ldr	r3, =0x1303028
+	ldr	r12, [r3]
+	bic	r12, r12, #0x300
+	str	r12, [r3]
+	ldr	r3, =0x13d1c0
+	ldrh	r12, [r3]
+	orr	r12, r12, #0x3800
+	strh	r12, [r3]
+	ldr	r3, =0x13d1dc
+	ldr	r12, =0x3800
+	strh	r12, [r3]
+	ldr	r3, =0x13d1d8
+	strh	\reg, [r3]
 .endm
 """
 
@@ -178,46 +202,29 @@ p = os.path.join(src, "arch/arm/kernel/head.S")
 sub_once(p, '\t__HEAD\nENTRY(stext)\n', MACRO + '\t__HEAD\nENTRY(stext)\n', "kernel head macro")
 sub_once(p, 'skip_zx_hack:\n', 'skip_zx_hack:\n\tzx_led_stage 0x2000\n', "stage A skip_zx_hack")
 sub_once(p, '\tsafe_svcmode_maskall r9\n', '\tsafe_svcmode_maskall r9\n\tzx_led_stage 0x0800\n', "stage B svc mode")
-# F1..F5: __lookup_processor_type returned 0 -> probe the table read and the
-# runtime MIDR (r9) and hang with a colour; non-zero falls through to D.
+# G1..G3: __lookup_processor_type returned 0 (and F1 showed the table word is
+# not 0x410fc050).  Probe: R = (T - _text == 0xa7b1d0) table offset in image,
+# G = (_text == 0x20508000) expected load address, B = ([T] == 0) zeroed word.
 sub_once(p, '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n',
          '\tbl\t__lookup_processor_type\t\t@ r5=procinfo r9=cpuid\n'
          '\tcmp\tr5, #0\n'
          '\tbne\t.Lzx_lookup_ok\n'
-         '\tadr_l\tr3, __proc_info_begin\n'
-         '\tldr\tr4, [r3]\n'
-         '\tldr\tr12, =0x410fc050\n'
-         '\tcmp\tr4, r12\n'
-         '\tbne\t.Lzx_f1\n'
-         '\tldr\tr4, [r3, #4]\n'
-         '\tldr\tr12, =0xff0ffff0\n'
-         '\tcmp\tr4, r12\n'
-         '\tbne\t.Lzx_f1\n'
-         '\tldr\tr12, =0x410fd034\n'
-         '\tcmp\tr9, r12\n'
-         '\tbeq\t.Lzx_f5\n'
-         '\tcmp\tr9, #0\n'
-         '\tbeq\t.Lzx_f2\n'
-         '\tand\tr12, r9, #0x000f0000\n'
-         '\tcmp\tr12, #0x000f0000\n'
-         '\tbeq\t.Lzx_f4\n'
-         '\tb\t.Lzx_f3\n'
-         '.Lzx_f1:\n'
-         '\tzx_led_stage 0x2000\n'
+         '\tadr_l\tr4, _text\n'
+         '\tadr_l\tr6, __proc_info_begin\n'
+         '\tmov\tr5, #0\n'
+         '\tsub\tr12, r6, r4\n'
+         '\tldr\tr3, =0xa7b1d0\n'
+         '\tcmp\tr12, r3\n'
+         '\torreq\tr5, r5, #0x1000\n'
+         '\tldr\tr3, =0x20508000\n'
+         '\tcmp\tr4, r3\n'
+         '\torreq\tr5, r5, #0x2000\n'
+         '\tldr\tr3, [r6]\n'
+         '\tcmp\tr3, #0\n'
+         '\torreq\tr5, r5, #0x0800\n'
+         '\tzx_led_stage_r r5\n'
          '\tb\t.\n'
-         '.Lzx_f2:\n'
-         '\tzx_led_stage 0x0800\n'
-         '\tb\t.\n'
-         '.Lzx_f3:\n'
-         '\tzx_led_stage 0x1000\n'
-         '\tb\t.\n'
-         '.Lzx_f4:\n'
-         '\tzx_led_stage 0x1800\n'
-         '\tb\t.\n'
-         '.Lzx_f5:\n'
-         '\tzx_led_stage 0x3800\n'
-         '\tb\t.\n'
-         '.Lzx_lookup_ok:\n', "stage F1..F5 lookup failure probe")
+         '.Lzx_lookup_ok:\n', "stage G1..G3 runtime address probe")
 # D0/D1/D2: sanity of r2 (atags/dtb pointer) before __vet_atags touches it,
 # then R once __vet_atags returned.
 sub_once(p, '\tbl\t__vet_atags\n',
