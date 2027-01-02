@@ -67,14 +67,10 @@ fi
 #   all       (0x3800) = D2 r2 ok + DTB magic (transient)
 #   Decompressor stages: blue (0x0800) entry, purple (0x1800) after DTB check,
 #   yellow (0x3000) after cache_off.
-#   J probe (decompressor, right after decompress_kernel() returns, MMU+cache
-#   still on, so it reads the CPU's view of the decompressed image):
-#                    B = [0x20608000] (image+0x100000) == 0xe3530000
-#                    G = [0x20d53000] (image+0x84b000, __start_rodata) == 0x74696e69
-#                    R = [0x20f831f0] (image+0xa7b1f0, __proc_info_begin) == 0x410fc050
-#   all three (white) -> continue with flush + cache_off + enter kernel;
-#   otherwise the LED shows the bits and hangs.  Purple steady = stuck inside
-#   decompress_kernel() (e.g. error() halt).
+#   (The decompressor J probe was removed in kernel15: it compared hard-coded
+#   image words whose addresses moved with every rebuild.  After a hang the
+#   decompressed image is verified from the U-Boot prompt instead, e.g.
+#   "crc32 0x20508000 0xcaf258" -> 0xcedfbea7 for the kernel14 image.)
 #   Kernel lookup-failure probe (only reached when lookup returns 0):
 #                    R = marker 0xCAFEBABE survived at [__proc_info_begin]
 #                    G = [__start_rodata]    == 0x74696e69
@@ -85,6 +81,11 @@ fi
 #                    yellow (0x3000) = __v7_setup returned, entering __enable_mmu
 #                    cyan   (0x2800) = __mmap_switched after bss clear (C mapping ok)
 #                    white  (0x3800) = start_kernel() reached (C marker).
+#   Sub-ladder inside __create_page_tables (only relevant if steady = blue):
+#                    green  (0x2000) = swapper page table cleared (clear loop done)
+#                    yellow (0x3000) = identity map of __turn_mmu_on written
+#                    cyan   (0x2800) = kernel sections mapped, kernel_sec_start/end saved
+#                    red    (0x1000) = FDT + debug mappings written, about to return
 # head.S maps two 1MB phys blocks for early C code at 0xffa00000 (0x01300000,
 # PD block) and 0xffb00000 (0x00100000, AON + gpio7 block) so that C code can
 # call zx_led_stage() before any driver or ioremap is available.
@@ -228,44 +229,11 @@ sub_once(p, '\t\tbl\tcache_clean_flush\n\t\tbl\tcache_off\n',
          '\t\tmcr\tp15, 0, r0, c7, c14, 0\t@ DCCISW: clean+invalidate all D\n'
          '\t\tmcr\tp15, 0, r0, c7, c10, 4\t@ DSB\n'
          '\t\tbl\tcache_off\n', "decompressor full dcache clean")
-# J probe: right after decompress_kernel() returns (MMU + D-cache still on, so
-# this is the CPU's view of the decompressed image, before any cache flush).
-#   B(0x0800) = [0x20608000] (image+0x100000)        == 0xe3530000
-#   G(0x2000) = [0x20d53000] (image+0x84b000 rodata) == 0x74696e69
-#   R(0x1000) = [0x20f831f0] (image+0xa7b1f0 table)  == 0x410fc050
-# all three match -> return and keep going (flush, cache_off, enter kernel);
-# otherwise show the bits and hang.  Stuck inside decompress_kernel -> purple.
-# The probe body lives after __enter_kernel (before reloc_code_end) so that it
-# does not push .Linflated_image_size_offset out of ADR range of restart.
-sub_once(p, '\t\tbl\tdecompress_kernel\n\n\t\tget_inflated_image_size\tr1, r2, r3\n',
-         '\t\tbl\tdecompress_kernel\n'
-         '\t\tbl\t.Lzx_jprobe\t\t@ zx probe J: image words in CPU view\n'
-         '\n'
-         '\t\tget_inflated_image_size\tr1, r2, r3\n', "decompressor J probe call")
-sub_once(p, 'reloc_code_end:\n',
-         '.Lzx_jprobe:\n'
-         '\t\tmov\tr5, #0\n'
-         '\t\tldr\tr3, =0x20608000\n'
-         '\t\tldr\tr3, [r3]\n'
-         '\t\tldr\tr12, =0xe3530000\n'
-         '\t\tcmp\tr3, r12\n'
-         '\t\torreq\tr5, r5, #0x0800\n'
-         '\t\tldr\tr3, =0x20d53000\n'
-         '\t\tldr\tr3, [r3]\n'
-         '\t\tldr\tr12, =0x74696e69\n'
-         '\t\tcmp\tr3, r12\n'
-         '\t\torreq\tr5, r5, #0x2000\n'
-         '\t\tldr\tr3, =0x20f831f0\n'
-         '\t\tldr\tr3, [r3]\n'
-         '\t\tldr\tr12, =0x410fc050\n'
-         '\t\tcmp\tr3, r12\n'
-         '\t\torreq\tr5, r5, #0x1000\n'
-         '\t\tcmp\tr5, #0x3800\n'
-         '\t\tbxeq\tlr\n'
-         '\t\tzx_led_stage_r r5\n'
-         '\t\tb\t.\n'
-         '\n'
-         'reloc_code_end:\n', "decompressor J probe body")
+# NOTE: the decompressor J probe (hard-coded image word checks right after
+# decompress_kernel()) was removed in kernel15: its literal addresses depend on
+# the kernel layout (__proc_info_begin etc. move whenever .text grows) and a
+# stale literal makes the probe hang with a misleading colour.  Decompression
+# is verified from U-Boot with "crc32 0x20508000 0xcaf258" after a hang.
 # No usable UART on UZ901: CONFIG_DEBUG_UNCOMPRESS made decompress_kernel()
 # print "Uncompressing Linux..." through the PL011 debug console before gunzip,
 # polling UART0 FR at 0x01408014.  DEBUG_UNCOMPRESS is disabled in .config
@@ -351,6 +319,27 @@ sub_once(p, '\tbl\t__create_page_tables\n',
          '\tbl\t__create_page_tables\n\tzx_led_stage 0x1800\n', "stage L2 page tables done")
 sub_once(p, '1:\tb\t__enable_mmu\n',
          '1:\tzx_led_stage 0x3000\n\tb\t__enable_mmu\n', "stage L3 proc init done")
+# Sub-ladder inside __create_page_tables.  Each probe sits at a point where
+# r3/r12 are dead, and zx_led_stage only touches r3 and r12.
+CLEAR_LOOP = ('1:\tstr\tr3, [r0], #4\n'
+              '\tstr\tr3, [r0], #4\n'
+              '\tstr\tr3, [r0], #4\n'
+              '\tstr\tr3, [r0], #4\n'
+              '\tteq\tr0, r6\n'
+              '\tbne\t1b\n')
+sub_once(p, CLEAR_LOOP, CLEAR_LOOP + '\tzx_led_stage 0x2000\n', "stage P1 pgd cleared")
+ID_LOOP = ('1:\torr\tr3, r7, r5, lsl #SECTION_SHIFT\t@ flags + kernel base\n'
+           '\tstr\tr3, [r4, r5, lsl #PMD_ENTRY_ORDER]\t@ identity mapping\n'
+           '\tcmp\tr5, r6\n'
+           '\taddlo\tr5, r5, #1\t\t\t@ next section\n'
+           '\tblo\t1b\n')
+sub_once(p, ID_LOOP, ID_LOOP + '\tzx_led_stage 0x3000\n', "stage P2 identity map done")
+sub_once(p, '\tstr\tr3, [r5]\t\t\t@ Save physical end of kernel (LE)\n',
+         '\tstr\tr3, [r5]\t\t\t@ Save physical end of kernel (LE)\n'
+         '\tzx_led_stage 0x2800\n', "stage P3 kernel map done")
+sub_once(p, '\tret\tlr\nENDPROC(__create_page_tables)',
+         '\tzx_led_stage 0x1000\n\tret\tlr\nENDPROC(__create_page_tables)',
+         "stage P4 page tables end")
 FDT_ANCHOR = ('\tstrne\tr6, [r3], #1 << PMD_ENTRY_ORDER\n'
               '\taddne\tr6, r6, #1 << SECTION_SHIFT\n'
               '\tstrne\tr6, [r3]\n')
