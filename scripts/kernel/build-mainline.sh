@@ -69,8 +69,8 @@ fi
 #   yellow (0x3000) after cache_off.
 #   J probe (decompressor, right after decompress_kernel() returns, MMU+cache
 #   still on, so it reads the CPU's view of the decompressed image):
-#                    B = [0x20518000] (image+0x100000) == 0xe3530000
-#                    G = [0x20c53000] (image+0x84b000, __start_rodata) == 0x74696e69
+#                    B = [0x20608000] (image+0x100000) == 0xe3530000
+#                    G = [0x20d53000] (image+0x84b000, __start_rodata) == 0x74696e69
 #                    R = [0x20f831f0] (image+0xa7b1f0, __proc_info_begin) == 0x410fc050
 #   all three (white) -> continue with flush + cache_off + enter kernel;
 #   otherwise the LED shows the bits and hangs.  Purple steady = stuck inside
@@ -79,10 +79,15 @@ fi
 #                    R = marker 0xCAFEBABE survived at [__proc_info_begin]
 #                    G = [__start_rodata]    == 0x74696e69
 #                    B = [__initramfs_start] == 0x00088b1f
-#   white(0x3800) steady afterwards = start_kernel() reached (C marker).
-# head.S maps phys 0x01300000..0x013fffff (pinctrl + GPIO) at 0xffa00000
-# (1 MB device section in the FDT_FIXED_BASE gap) so that C code can call
-# zx_led_stage() before any driver or ioremap is available.
+#   Ladder after the "off" marker (steady colour = last step reached):
+#                    blue   (0x0800) = __fixup_pv_table returned
+#                    purple (0x1800) = __create_page_tables returned
+#                    yellow (0x3000) = __v7_setup returned, entering __enable_mmu
+#                    cyan   (0x2800) = __mmap_switched after bss clear (C mapping ok)
+#                    white  (0x3800) = start_kernel() reached (C marker).
+# head.S maps two 1MB phys blocks for early C code at 0xffa00000 (0x01300000,
+# PD block) and 0xffb00000 (0x00100000, AON + gpio7 block) so that C code can
+# call zx_led_stage() before any driver or ioremap is available.
 echo "== patching LED stage markers"
 python3 - "$SRC" <<'PYEOF'
 import os, sys
@@ -225,8 +230,8 @@ sub_once(p, '\t\tbl\tcache_clean_flush\n\t\tbl\tcache_off\n',
          '\t\tbl\tcache_off\n', "decompressor full dcache clean")
 # J probe: right after decompress_kernel() returns (MMU + D-cache still on, so
 # this is the CPU's view of the decompressed image, before any cache flush).
-#   B(0x0800) = [0x20518000] (image+0x100000)        == 0xe3530000
-#   G(0x2000) = [0x20c53000] (image+0x84b000 rodata) == 0x74696e69
+#   B(0x0800) = [0x20608000] (image+0x100000)        == 0xe3530000
+#   G(0x2000) = [0x20d53000] (image+0x84b000 rodata) == 0x74696e69
 #   R(0x1000) = [0x20f831f0] (image+0xa7b1f0 table)  == 0x410fc050
 # all three match -> return and keep going (flush, cache_off, enter kernel);
 # otherwise show the bits and hang.  Stuck inside decompress_kernel -> purple.
@@ -240,12 +245,12 @@ sub_once(p, '\t\tbl\tdecompress_kernel\n\n\t\tget_inflated_image_size\tr1, r2, r
 sub_once(p, 'reloc_code_end:\n',
          '.Lzx_jprobe:\n'
          '\t\tmov\tr5, #0\n'
-         '\t\tldr\tr3, =0x20518000\n'
+         '\t\tldr\tr3, =0x20608000\n'
          '\t\tldr\tr3, [r3]\n'
          '\t\tldr\tr12, =0xe3530000\n'
          '\t\tcmp\tr3, r12\n'
          '\t\torreq\tr5, r5, #0x0800\n'
-         '\t\tldr\tr3, =0x20c53000\n'
+         '\t\tldr\tr3, =0x20d53000\n'
          '\t\tldr\tr3, [r3]\n'
          '\t\tldr\tr12, =0x74696e69\n'
          '\t\tcmp\tr3, r12\n'
@@ -336,6 +341,16 @@ sub_once(p, '\tbl\t__vet_atags\n',
          '.Lzx_r2_done:\n'
          '\tbl\t__vet_atags\n'
          '\tzx_led_stage 0x0000\n', "stage D0/D1/D2 r2 + R vet_atags")
+# Ladder after the "off" marker (all pre-MMU, physical addresses):
+#   blue   (0x0800) = __fixup_pv_table returned
+#   purple (0x1800) = __create_page_tables returned (page tables built)
+#   yellow (0x3000) = __v7_setup (proc init) returned, about to __enable_mmu
+sub_once(p, '\tbl\t__fixup_pv_table\n',
+         '\tbl\t__fixup_pv_table\n\tzx_led_stage 0x0800\n', "stage L1 fixup_pv done")
+sub_once(p, '\tbl\t__create_page_tables\n',
+         '\tbl\t__create_page_tables\n\tzx_led_stage 0x1800\n', "stage L2 page tables done")
+sub_once(p, '1:\tb\t__enable_mmu\n',
+         '1:\tzx_led_stage 0x3000\n\tb\t__enable_mmu\n', "stage L3 proc init done")
 FDT_ANCHOR = ('\tstrne\tr6, [r3], #1 << PMD_ENTRY_ORDER\n'
               '\taddne\tr6, r6, #1 << SECTION_SHIFT\n'
               '\tstrne\tr6, [r3]\n')
