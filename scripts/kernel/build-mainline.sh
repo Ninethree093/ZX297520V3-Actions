@@ -65,9 +65,9 @@ fi
 #   blue+grn  (0x2800) = D0 r2 (atags/dtb) outside 0x20000000..0x21ffffff
 #   red+grn   (0x3000) = D1 r2 in RAM but [r2] is not a DTB magic
 #   all       (0x3800) = D2 r2 ok + DTB magic (transient)
-#   Decompressor stages: blue (0x0800) entry, white (0x3800) after DTB check,
-#   yellow (0x3000) after cache_off.  (Stage 2 used to be purple; it is white
-#   since kernel16 so that purple uniquely means "swapper page tables built".)
+#   Decompressor stages: blue (0x0800) entry, green (0x2000) after DTB check,
+#   yellow (0x3000) after cache_off.  (Stage 2 is green since kernel17 so that
+#   white uniquely means the kernel L3 marker.)
 #   (The decompressor J probe was removed in kernel15: it compared hard-coded
 #   image words whose addresses moved with every rebuild.  After a hang the
 #   decompressed image is verified from the U-Boot prompt instead, e.g.
@@ -84,10 +84,15 @@ fi
 #                    cyan   (0x2800) = PRRR/NMRR written + dsb          (V3)
 #                    red    (0x1000) = ThumbEE check passed, crval/SCTLR next (V4)
 #                    white  (0x3800) = __v7_setup returned, entering __enable_mmu (L3)
-#                    off    (0x0000) = __mmap_switched after bss clear (L4)
+#   Sub-ladder after L3 (kernel16 hung with steady white = L3 reached; probes
+#   here run with the MMU on and therefore use the virtual debug mappings
+#   0xffa00000/0xffb00000 via zx_led_stage_v):
+#                    red    (0x1000) = __turn_mmu_on, about to write SCTLR (MMU enable next)
+#                    green  (0x2000) = MMU on, identity fetch + MIDR read ok, jumping to __mmap_switched
+#                    cyan   (0x2800) = __mmap_switched, stack loaded, about to bl __memset
+#                    yellow (0x3000) = bss cleared (__memset returned), C zx_led_stage(0) next
+#                    off    (0x0000) = C zx_led_stage(0) returned (virtual debug mappings work) (L4)
 #                    blue   (0x0800) = start_kernel() reached (L5, C marker).
-#   (L4/L5 were cyan/white before kernel16; they moved to off/blue so that all
-#   steps after the purple L2 marker have distinct colours.)
 #   Sub-ladder inside __create_page_tables (only relevant if steady = blue):
 #                    green  (0x2000) = swapper page table cleared (clear loop done)
 #                    yellow (0x3000) = identity map of __turn_mmu_on written
@@ -152,6 +157,34 @@ MACRO = r"""
 	strh	r12, [r3]
 	ldr	r3, =0x13d1d8
 	strh	\reg, [r3]
+.endm
+
+/* same as zx_led_stage, but for use AFTER the MMU is on: the same registers
+ * are reached through the debug mappings 0xffb00000 (AON + gpio7) and
+ * 0xffa00000 (PD) created by head.S.  Uses only r3 and r12. */
+.macro zx_led_stage_v, val
+	ldr	r3, =0xffb3c010
+	ldr	r12, [r3]
+	bic	r12, r12, #0x3f00
+	str	r12, [r3]
+	ldr	r3, =0xffb3c02c
+	ldr	r12, [r3]
+	bic	r12, r12, #0x70
+	str	r12, [r3]
+	ldr	r3, =0xffa03028
+	ldr	r12, [r3]
+	bic	r12, r12, #0x300
+	str	r12, [r3]
+	ldr	r3, =0xffb3d1c0
+	ldrh	r12, [r3]
+	orr	r12, r12, #0x3800
+	strh	r12, [r3]
+	ldr	r3, =0xffb3d1dc
+	ldr	r12, =0x3800
+	strh	r12, [r3]
+	ldr	r12, =(\val)
+	ldr	r3, =0xffb3d1d8
+	strh	r12, [r3]
 .endm
 """
 
@@ -226,7 +259,7 @@ p = os.path.join(src, "arch/arm/boot/compressed/head.S")
 sub_once(p, '\t\t.section ".start", "ax"\n', MACRO + '\t\t.section ".start", "ax"\n', "compressed macro")
 sub_once(p, '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n',
          '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n\t\tzx_led_stage 0x0800\n', "compressed stage 1")
-sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x3800\n', "compressed stage 2")
+sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x2000\n', "compressed stage 2")
 sub_once(p, '\t\tbl\tcache_off\n', '\t\tbl\tcache_off\n\t\tzx_led_stage 0x3000\n', "compressed stage 3")
 sub_once(p, '\t\tbl\tcache_clean_flush\n\t\tbl\tcache_off\n',
          '\t\tbl\tcache_clean_flush\n'
@@ -326,6 +359,16 @@ sub_once(p, '\tbl\t__create_page_tables\n',
          '\tbl\t__create_page_tables\n\tzx_led_stage 0x1800\n', "stage L2 page tables done")
 sub_once(p, '1:\tb\t__enable_mmu\n',
          '1:\tzx_led_stage 0x3800\n\tb\t__enable_mmu\n', "stage L3 proc init done")
+# Sub-ladder after L3 (kernel16: steady white = L3 reached, hang before L4).
+# __turn_mmu_on runs with the MMU off up to the SCTLR write and with the MMU
+# on (identity map) afterwards, so the first probe uses physical addresses and
+# the second one the virtual debug mappings.
+sub_once(p, '\tinstr_sync\n\tmcr\tp15, 0, r0, c1, c0, 0\t\t@ write control reg\n',
+         '\tinstr_sync\n\tzx_led_stage 0x1000\n\tmcr\tp15, 0, r0, c1, c0, 0\t\t@ write control reg\n',
+         "stage M0 before SCTLR write (MMU about to be enabled)")
+sub_once(p, '\tmov\tr3, r3\n\tmov\tr3, r13\n\tret\tr3\n',
+         '\tmov\tr3, r3\n\tzx_led_stage_v 0x2000\n\tmov\tr3, r13\n\tret\tr3\n',
+         "stage M1 MMU on, identity fetch ok")
 # Sub-ladder inside __create_page_tables.  Each probe sits at a point where
 # r3/r12 are dead, and zx_led_stage only touches r3 and r12.
 CLEAR_LOOP = ('1:\tstr\tr3, [r0], #4\n'
@@ -394,10 +437,15 @@ sub_once(p, '\tret\tlr\t\t\t\t@ return to head.S:__ret\nENDPROC(__v7_setup)\n',
          '\tret\tlr\t\t\t\t@ return to head.S:__ret\n\t.ltorg\nENDPROC(__v7_setup)\n',
          "proc-v7 literal pool")
 
-# __mmap_switched (MMU on, bss cleared): off = reached C with working mappings.
+# __mmap_switched (MMU on): cyan before bss clear, yellow after it, off = the
+# C zx_led_stage(0) call returned with working virtual debug mappings.
 p = os.path.join(src, "arch/arm/kernel/head-common.S")
+sub_once(p, '\tsub\tr2, r1, r0\n\tmov\tr1, #0\n\tbl\t__memset\t\t\t@ clear .bss\n',
+         '\tsub\tr2, r1, r0\n\tmov\tr1, #0\n\tzx_led_stage_v 0x2800\n\tbl\t__memset\t\t\t@ clear .bss\n',
+         "stage M2 before bss clear")
 sub_once(p, '\tbl\t__memset\t\t\t@ clear .bss\n',
          '\tbl\t__memset\t\t\t@ clear .bss\n'
+         '\tzx_led_stage_v 0x3000\n'
          '\tmov\tr0, #0x0000\n'
          '\tbl\tzx_led_stage\n', "mmap_switched L4 off probe")
 
