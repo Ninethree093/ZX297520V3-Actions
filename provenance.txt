@@ -1,0 +1,8 @@
+kernel version : 3.4.110
+localversion   : -rt140
+debug console  : 0 (uImage name Linux-3.4.110-rt140)
+boot trace     : 0 (USB SDIS pulse markers)
+gcc            : arm-linux-gnueabi-gcc (Ubuntu/Linaro 4.9.2-10ubuntu10) 4.9.2
+config         : /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/out-kernel/config
+uImage sha256  : 1b46ef8162b5ee36f231f176871f0804a6512d48466adb2e3d1db0af9aceda40
+Image sha256   : f01bfe06dc45963158d713411e2a1abc02144ba48c6ef1481cc7d7b5dff134b7

@@ -1,0 +1,329 @@
+Using .config as base
+Merging /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment
+Value of CONFIG_ARCH_ZX297520V3 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_ARCH_ZX297520V3 is not set
+New value: CONFIG_ARCH_ZX297520V3=y
+
+Value of CONFIG_ARCH_ZX297510 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_ARCH_ZX297510=y
+New value: # CONFIG_ARCH_ZX297510 is not set
+
+Value of CONFIG_ARCH_ZX297510UFI is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_ARCH_ZX297510UFI=y
+New value: # CONFIG_ARCH_ZX297510UFI is not set
+
+Value of CONFIG_RAMDUMP is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_RAMDUMP=y
+New value: # CONFIG_RAMDUMP is not set
+
+Value of CONFIG_SWAP is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_SWAP is not set
+New value: CONFIG_SWAP=y
+
+Value of CONFIG_MODULES is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_MODULES=y
+New value: # CONFIG_MODULES is not set
+
+Value of CONFIG_IKCONFIG is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_IKCONFIG=y
+New value: # CONFIG_IKCONFIG is not set
+
+Value of CONFIG_KALLSYMS is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_KALLSYMS=y
+New value: # CONFIG_KALLSYMS is not set
+
+Value of CONFIG_CC_OPTIMIZE_FOR_SIZE is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_CC_OPTIMIZE_FOR_SIZE is not set
+New value: CONFIG_CC_OPTIMIZE_FOR_SIZE=y
+
+Value of CONFIG_PREEMPT_RT_FULL is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_PREEMPT_RT_FULL is not set
+New value: CONFIG_PREEMPT_RT_FULL=y
+
+Value of CONFIG_PREEMPT_NONE is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_PREEMPT_NONE=y
+New value: # CONFIG_PREEMPT_NONE is not set
+
+Value of CONFIG_FTRACE is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_FTRACE=y
+New value: # CONFIG_FTRACE is not set
+
+Value of CONFIG_ARM_UNWIND is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_ARM_UNWIND=y
+New value: # CONFIG_ARM_UNWIND is not set
+
+Value of CONFIG_NAMESPACES is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_NAMESPACES=y
+New value: # CONFIG_NAMESPACES is not set
+
+Value of CONFIG_CPU_FREQ_DEFAULT_GOV_INTERACTIVE is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_CPU_FREQ_DEFAULT_GOV_INTERACTIVE=y
+New value: # CONFIG_CPU_FREQ_DEFAULT_GOV_INTERACTIVE is not set
+
+Value of CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND is not set
+New value: CONFIG_CPU_FREQ_DEFAULT_GOV_ONDEMAND=y
+
+Value of CONFIG_ARM_THUMB is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_ARM_THUMB is not set
+New value: # while dropbear and its signal handlers are ARM code. With CONFIG_ARM_THUMB=n CONFIG_ARM_THUMB=y
+
+Value of CONFIG_IP_MULTICAST is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_IP_MULTICAST is not set
+New value: CONFIG_IP_MULTICAST=y
+
+Value of CONFIG_IPV6 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_IPV6 is not set
+New value: CONFIG_IPV6=y
+
+Value of CONFIG_VLAN_8021Q is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_VLAN_8021Q is not set
+New value: CONFIG_VLAN_8021Q=y
+
+Value of CONFIG_ATM is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_ATM is not set
+New value: CONFIG_ATM=y
+
+Value of CONFIG_TUN is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_TUN is not set
+New value: CONFIG_TUN=y
+
+Value of CONFIG_NET_SCHED is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NET_SCHED is not set
+New value: CONFIG_NET_SCHED=y
+
+Value of CONFIG_PPP is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_PPP is not set
+New value: CONFIG_PPP=y
+
+Value of CONFIG_NETFILTER_XT_MARK is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MARK is not set
+New value: CONFIG_NETFILTER_XT_MARK=y
+
+Value of CONFIG_NETFILTER_XT_TARGET_CLASSIFY is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_TARGET_CLASSIFY is not set
+New value: CONFIG_NETFILTER_XT_TARGET_CLASSIFY=y
+
+Value of CONFIG_NETFILTER_XT_TARGET_TCPMSS is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_TARGET_TCPMSS is not set
+New value: CONFIG_NETFILTER_XT_TARGET_TCPMSS=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_DSCP is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_DSCP is not set
+New value: CONFIG_NETFILTER_XT_MATCH_DSCP=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_HL is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_HL is not set
+New value: CONFIG_NETFILTER_XT_MATCH_HL=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_IPRANGE is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_IPRANGE is not set
+New value: CONFIG_NETFILTER_XT_MATCH_IPRANGE=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_LENGTH is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_LENGTH is not set
+New value: CONFIG_NETFILTER_XT_MATCH_LENGTH=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_LIMIT is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_LIMIT is not set
+New value: CONFIG_NETFILTER_XT_MATCH_LIMIT=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_MAC is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_MAC is not set
+New value: CONFIG_NETFILTER_XT_MATCH_MAC=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_MARK is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_MARK is not set
+New value: CONFIG_NETFILTER_XT_MATCH_MARK=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_POLICY is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_POLICY is not set
+New value: CONFIG_NETFILTER_XT_MATCH_POLICY=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_STRING is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_STRING is not set
+New value: CONFIG_NETFILTER_XT_MATCH_STRING=y
+
+Value of CONFIG_NETFILTER_XT_MATCH_TCPMSS is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NETFILTER_XT_MATCH_TCPMSS is not set
+New value: CONFIG_NETFILTER_XT_MATCH_TCPMSS=y
+
+Value of CONFIG_WEBSTR_FILTER is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_WEBSTR_FILTER is not set
+New value: CONFIG_WEBSTR_FILTER=y
+
+Value of CONFIG_NF_CONNTRACK is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NF_CONNTRACK is not set
+New value: CONFIG_NF_CONNTRACK=y
+
+Value of CONFIG_NF_DEFRAG_IPV4 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_NF_DEFRAG_IPV4 is not set
+New value: CONFIG_NF_DEFRAG_IPV4=y
+
+Value of CONFIG_IP_NF_IPTABLES is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_IP_NF_IPTABLES is not set
+New value: CONFIG_IP_NF_IPTABLES=y
+
+Value of CONFIG_IP_NF_ARPTABLES is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_IP_NF_ARPTABLES is not set
+New value: CONFIG_IP_NF_ARPTABLES=y
+
+Value of CONFIG_CFG80211_DEBUGFS is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_CFG80211_DEBUGFS is not set
+New value: CONFIG_CFG80211_DEBUGFS=y
+
+Value of CONFIG_CFG80211_INTERNAL_REGDB is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_CFG80211_INTERNAL_REGDB is not set
+New value: CONFIG_CFG80211_INTERNAL_REGDB=y
+
+Value of CONFIG_MAC80211 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_MAC80211 is not set
+New value: CONFIG_MAC80211=y
+
+Value of CONFIG_AIC8800 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_AIC8800 is not set
+New value: CONFIG_AIC8800=y
+
+Value of CONFIG_AIC8800_MIFI_EN is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_AIC8800_MIFI_EN is not set
+New value: CONFIG_AIC8800_MIFI_EN=y
+
+Value of CONFIG_AIC8800_SDIO_TX_AGGR is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_AIC8800_SDIO_TX_AGGR is not set
+New value: CONFIG_AIC8800_SDIO_TX_AGGR=y
+
+Value of CONFIG_AIC8800_SDIO_RX_AGGR is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_AIC8800_SDIO_RX_AGGR is not set
+New value: CONFIG_AIC8800_SDIO_RX_AGGR=y
+
+Value of CONFIG_MTD_SPI_NOR is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_MTD_SPI_NOR is not set
+New value: CONFIG_MTD_SPI_NOR=y
+
+Value of CONFIG_MTD_UBI is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_MTD_UBI is not set
+New value: CONFIG_MTD_UBI=y
+
+Value of CONFIG_MTD_NAND is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_MTD_NAND=y
+New value: # CONFIG_MTD_NAND is not set
+
+Value of CONFIG_SQUASHFS is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_SQUASHFS is not set
+New value: CONFIG_SQUASHFS=y
+
+Value of CONFIG_JFFS2_COMPRESSION_OPTIONS is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_JFFS2_COMPRESSION_OPTIONS is not set
+New value: CONFIG_JFFS2_COMPRESSION_OPTIONS=y
+
+Value of CONFIG_JFFS2_LZMA is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_JFFS2_LZMA is not set
+New value: CONFIG_JFFS2_LZMA=y
+
+Value of CONFIG_PARTS_GUARD is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_PARTS_GUARD is not set
+New value: CONFIG_PARTS_GUARD=y
+
+Value of CONFIG_EXT2_FS is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_EXT2_FS=y
+New value: # CONFIG_EXT2_FS is not set
+
+Value of CONFIG_ISO9660_FS is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_ISO9660_FS=y
+New value: # CONFIG_ISO9660_FS is not set
+
+Value of CONFIG_STAGING is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_STAGING is not set
+New value: CONFIG_STAGING=y
+
+Value of CONFIG_MMC_DW_IDMAC is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_MMC_DW_IDMAC is not set
+New value: CONFIG_MMC_DW_IDMAC=y
+
+Value of CONFIG_MMC_ZX29_EDMAC is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_MMC_ZX29_EDMAC=y
+New value: # CONFIG_MMC_ZX29_EDMAC is not set
+
+Value of CONFIG_REGULATOR is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_REGULATOR is not set
+New value: CONFIG_REGULATOR=y
+
+Value of CONFIG_KEYBOARD_ZX_INT is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_KEYBOARD_ZX_INT is not set
+New value: CONFIG_KEYBOARD_ZX_INT=y
+
+Value of CONFIG_LEDS_GPIO is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_LEDS_GPIO is not set
+New value: CONFIG_LEDS_GPIO=y
+
+Value of CONFIG_FB is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_FB=y
+New value: # CONFIG_FB is not set
+
+Value of CONFIG_DWC_OTG_USB is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_DWC_OTG_USB is not set
+New value: CONFIG_DWC_OTG_USB=y
+
+Value of CONFIG_USB_GADGET is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_USB_GADGET is not set
+New value: CONFIG_USB_GADGET=y
+
+Value of CONFIG_USB_USBNET is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_USB_USBNET=y
+New value: # CONFIG_USB_USBNET is not set
+
+Value of CONFIG_7510_DDR_AP_NET is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_7510_DDR_AP_NET=y
+New value: # CONFIG_7510_DDR_AP_NET is not set
+
+Value of CONFIG_WATCHDOG is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_WATCHDOG is not set
+New value: CONFIG_WATCHDOG=y
+
+Value of CONFIG_CPNV is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_CPNV is not set
+New value: CONFIG_CPNV=y
+
+Value of CONFIG_NET_ZX29_GMAC is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_NET_ZX29_GMAC=y
+New value: # CONFIG_NET_ZX29_GMAC is not set
+
+Value of CONFIG_CRYPTO_ALGAPI is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_CRYPTO_ALGAPI=m
+New value: CONFIG_CRYPTO_ALGAPI=y
+
+Value of CONFIG_CRYPTO_ALGAPI2 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_CRYPTO_ALGAPI2=m
+New value: CONFIG_CRYPTO_ALGAPI2=y
+
+Value of CONFIG_CRYPTO_AES is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_CRYPTO_AES=m
+New value: CONFIG_CRYPTO_AES=y
+
+Value of CONFIG_CRYPTO_RNG is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_CRYPTO_RNG=m
+New value: CONFIG_CRYPTO_RNG=y
+
+Value of CONFIG_CRYPTO_RNG2 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_CRYPTO_RNG2=m
+New value: CONFIG_CRYPTO_RNG2=y
+
+Value of CONFIG_CRYPTO_ANSI_CPRNG is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: CONFIG_CRYPTO_ANSI_CPRNG=m
+New value: CONFIG_CRYPTO_ANSI_CPRNG=y
+
+Value of CONFIG_CRYPTO_SHA256 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_CRYPTO_SHA256 is not set
+New value: CONFIG_CRYPTO_SHA256=y
+
+Value of CONFIG_CRYPTO_MD5 is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_CRYPTO_MD5 is not set
+New value: CONFIG_CRYPTO_MD5=y
+
+Value of CONFIG_CRYPTO_CRC32C is redefined by fragment /home/runner/work/ZX297520V3-Actions/ZX297520V3-Actions/scripts/kernel/uz901_8m.fragment:
+Previous value: # CONFIG_CRYPTO_CRC32C is not set
+New value: CONFIG_CRYPTO_CRC32C=y
+
+#
+# merged configuration written to .config (needs make)
+#

@@ -1,0 +1,32 @@
+kernel package report
+  uImage name    : Linux-3.4.110-rt140
+  Image size     : 5045716 bytes
+  stream size    : 5046164 bytes (384 hdr + 64 uImage hdr + Image)
+  chunks         : 20
+  lzma total     : 1905076 bytes
+  stock total    : 2991239 bytes
+  budget         : 3056775 bytes (2991239 stock + 65536 free)
+  delta vs stock : -1086163 bytes
+  fits budget    : yes
+
+  chunk                     raw      lzma
+  cpuap_00.lzma            262144    104595
+  cpuap_01.lzma            262144    109082
+  cpuap_02.lzma            262144    105312
+  cpuap_03.lzma            262144    107885
+  cpuap_04.lzma            262144    107878
+  cpuap_05.lzma            262144    111084
+  cpuap_06.lzma            262144    107703
+  cpuap_07.lzma            262144     73494
+  cpuap_08.lzma            262144     92929
+  cpuap_09.lzma            262144    104217
+  cpuap_10.lzma            262144    108721
+  cpuap_11.lzma            262144    111823
+  cpuap_12.lzma            262144    110679
+  cpuap_13.lzma            262144    109317
+  cpuap_14.lzma            262144    112924
+  cpuap_15.lzma            262144     93951
+  cpuap_16.lzma            262144     72055
+  cpuap_17.lzma            262144     74629
+  cpuap_18.lzma            262144     73293
+  cpuap_19.lzma             65428     13505
