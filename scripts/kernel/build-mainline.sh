@@ -65,8 +65,9 @@ fi
 #   blue+grn  (0x2800) = D0 r2 (atags/dtb) outside 0x20000000..0x21ffffff
 #   red+grn   (0x3000) = D1 r2 in RAM but [r2] is not a DTB magic
 #   all       (0x3800) = D2 r2 ok + DTB magic (transient)
-#   Decompressor stages: blue (0x0800) entry, purple (0x1800) after DTB check,
-#   yellow (0x3000) after cache_off.
+#   Decompressor stages: blue (0x0800) entry, white (0x3800) after DTB check,
+#   yellow (0x3000) after cache_off.  (Stage 2 used to be purple; it is white
+#   since kernel16 so that purple uniquely means "swapper page tables built".)
 #   (The decompressor J probe was removed in kernel15: it compared hard-coded
 #   image words whose addresses moved with every rebuild.  After a hang the
 #   decompressed image is verified from the U-Boot prompt instead, e.g.
@@ -78,9 +79,15 @@ fi
 #   Ladder after the "off" marker (steady colour = last step reached):
 #                    blue   (0x0800) = __fixup_pv_table returned
 #                    purple (0x1800) = __create_page_tables returned
-#                    yellow (0x3000) = __v7_setup returned, entering __enable_mmu
-#                    cyan   (0x2800) = __mmap_switched after bss clear (C mapping ok)
-#                    white  (0x3800) = start_kernel() reached (C marker).
+#                    green  (0x2000) = v7_invalidate_l1 returned        (V1)
+#                    yellow (0x3000) = TLBs invalidated, TTBCR/TTBR1 set (V2)
+#                    cyan   (0x2800) = PRRR/NMRR written + dsb          (V3)
+#                    red    (0x1000) = ThumbEE check passed, crval/SCTLR next (V4)
+#                    white  (0x3800) = __v7_setup returned, entering __enable_mmu (L3)
+#                    off    (0x0000) = __mmap_switched after bss clear (L4)
+#                    blue   (0x0800) = start_kernel() reached (L5, C marker).
+#   (L4/L5 were cyan/white before kernel16; they moved to off/blue so that all
+#   steps after the purple L2 marker have distinct colours.)
 #   Sub-ladder inside __create_page_tables (only relevant if steady = blue):
 #                    green  (0x2000) = swapper page table cleared (clear loop done)
 #                    yellow (0x3000) = identity map of __turn_mmu_on written
@@ -219,7 +226,7 @@ p = os.path.join(src, "arch/arm/boot/compressed/head.S")
 sub_once(p, '\t\t.section ".start", "ax"\n', MACRO + '\t\t.section ".start", "ax"\n', "compressed macro")
 sub_once(p, '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n',
          '\t\tmov\tr8, r2\t\t\t@ save atags pointer\n\t\tzx_led_stage 0x0800\n', "compressed stage 1")
-sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x1800\n', "compressed stage 2")
+sub_once(p, 'dtb_check_done:\n', 'dtb_check_done:\n\t\tzx_led_stage 0x3800\n', "compressed stage 2")
 sub_once(p, '\t\tbl\tcache_off\n', '\t\tbl\tcache_off\n\t\tzx_led_stage 0x3000\n', "compressed stage 3")
 sub_once(p, '\t\tbl\tcache_clean_flush\n\t\tbl\tcache_off\n',
          '\t\tbl\tcache_clean_flush\n'
@@ -318,7 +325,7 @@ sub_once(p, '\tbl\t__fixup_pv_table\n',
 sub_once(p, '\tbl\t__create_page_tables\n',
          '\tbl\t__create_page_tables\n\tzx_led_stage 0x1800\n', "stage L2 page tables done")
 sub_once(p, '1:\tb\t__enable_mmu\n',
-         '1:\tzx_led_stage 0x3000\n\tb\t__enable_mmu\n', "stage L3 proc init done")
+         '1:\tzx_led_stage 0x3800\n\tb\t__enable_mmu\n', "stage L3 proc init done")
 # Sub-ladder inside __create_page_tables.  Each probe sits at a point where
 # r3/r12 are dead, and zx_led_stage only touches r3 and r12.
 CLEAR_LOOP = ('1:\tstr\tr3, [r0], #4\n'
@@ -359,12 +366,40 @@ MAP = FDT_ANCHOR + (
     '\tadd\tr0, r4, r0, lsr #(SECTION_SHIFT - PMD_ENTRY_ORDER)\n'
     '\tstr\tr3, [r0]\n')
 sub_once(p, FDT_ANCHOR, MAP, "kernel head gpio mapping")
-# __mmap_switched (MMU on, bss cleared): cyan = reached C with working mappings.
+
+# --- proc-v7.S: probes inside __v7_setup (pre-MMU, physical addresses) ---
+# A steady purple (L2) in kernel15 meant __create_page_tables returned and the
+# jump to __v7_setup was taken, but head.S 1: (L3) was never reached.  These
+# probes locate the failing step inside __v7_setup:
+#   green  (0x2000) = __v7_setup entry reached (jump target ok)          V1
+#   yellow (0x3000) = do_invalidate_l1 / v7_invalidate_l1 returned       V2
+#   cyan   (0x2800) = TLB invalidate + TTBCR/TTBR1 written              V3
+#   red    (0x1000) = PRRR/NMRR written + dsb (ThumbEE/crval/SCTLR next) V4
+#   white  (0x3800) = returned to head.S 1: (L3 probe) -> __enable_mmu
+# The macro only uses r3/r12, which are dead at every insertion point.
+p = os.path.join(src, "arch/arm/mm/proc-v7.S")
+sub_once(p, '\n__v7_setup:\n\tdo_invalidate_l1\n\n__v7_setup_cont:\n',
+         MACRO + '\n__v7_setup:\n\tzx_led_stage 0x2000\n\tdo_invalidate_l1\n\n__v7_setup_cont:\n',
+         "proc-v7 macro + stage V1 entry")
+sub_once(p, '\tdo_invalidate_l1\n\n__v7_setup_cont:\n',
+         '\tdo_invalidate_l1\n\tzx_led_stage 0x3000\n\n__v7_setup_cont:\n',
+         "stage V2 invalidate_l1 done")
+sub_once(p, '\tv7_ttb_setup r10, r4, r5, r8, r3\t@ TTBCR, TTBRx setup\n',
+         '\tv7_ttb_setup r10, r4, r5, r8, r3\t@ TTBCR, TTBRx setup\n\tzx_led_stage 0x2800\n',
+         "stage V3 ttb setup done")
+sub_once(p, '\tdsb\t\t\t\t\t@ Complete invalidations\n',
+         '\tdsb\t\t\t\t\t@ Complete invalidations\n\tzx_led_stage 0x1000\n',
+         "stage V4 prrr/nmrr done")
+sub_once(p, '\tret\tlr\t\t\t\t@ return to head.S:__ret\nENDPROC(__v7_setup)\n',
+         '\tret\tlr\t\t\t\t@ return to head.S:__ret\n\t.ltorg\nENDPROC(__v7_setup)\n',
+         "proc-v7 literal pool")
+
+# __mmap_switched (MMU on, bss cleared): off = reached C with working mappings.
 p = os.path.join(src, "arch/arm/kernel/head-common.S")
 sub_once(p, '\tbl\t__memset\t\t\t@ clear .bss\n',
          '\tbl\t__memset\t\t\t@ clear .bss\n'
-         '\tmov\tr0, #0x2800\n'
-         '\tbl\tzx_led_stage\n', "mmap_switched cyan probe")
+         '\tmov\tr0, #0x0000\n'
+         '\tbl\tzx_led_stage\n', "mmap_switched L4 off probe")
 
 # --- C helper + Makefile ---
 helper = os.path.join(src, "arch/arm/mach-zte/zx-dbg-led.c")
@@ -374,7 +409,7 @@ p = os.path.join(src, "arch/arm/mach-zte/Makefile")
 sub_once(p, 'obj-$(CONFIG_SOC_ZX297520V3) += zx297520v3.o\n',
          'obj-$(CONFIG_SOC_ZX297520V3) += zx297520v3.o\nobj-$(CONFIG_SOC_ZX297520V3) += zx-dbg-led.o\n',
          "mach-zte Makefile")
-# white LED from start_kernel(): proves lookup+page tables+mmu switch worked
+# blue LED from start_kernel(): proves lookup+page tables+mmu switch worked
 p = os.path.join(src, "init/main.c")
 sub_once(p, '\tchar *command_line;\n\tchar *after_dashes;\n\n\tset_task_stack_end_magic(&init_task);\n',
          '\tchar *command_line;\n\tchar *after_dashes;\n'
@@ -383,7 +418,7 @@ sub_once(p, '\tchar *command_line;\n\tchar *after_dashes;\n\n\tset_task_stack_en
          '#endif\n\n'
          '\tset_task_stack_end_magic(&init_task);\n'
          '#ifdef CONFIG_SOC_ZX297520V3\n'
-         '\tzx_led_stage(0x3800);\n'
+         '\tzx_led_stage(0x0800);\n'
          '#endif\n', "start_kernel reached marker")
 PYEOF
 
